@@ -25,14 +25,28 @@ fi
 
 python -c "
 import asyncio
+from sqlalchemy import inspect, text
 from app.db.session import engine, AsyncSessionLocal
-from app.db.base import Base
+from app.models import Base
 from app.db.seed import seed_initial_data
+
+def ensure_compat_columns(sync_conn):
+    inspector = inspect(sync_conn)
+    if 'users' in inspector.get_table_names():
+        user_cols = {c['name'] for c in inspector.get_columns('users')}
+        if 'is_service_account' not in user_cols:
+            sync_conn.execute(
+                text('ALTER TABLE users ADD COLUMN is_service_account BOOLEAN NOT NULL DEFAULT false')
+            )
+            sync_conn.execute(
+                text('CREATE INDEX IF NOT EXISTS ix_users_is_service_account ON users (is_service_account)')
+            )
 
 async def init_db():
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(ensure_compat_columns)
         async with AsyncSessionLocal() as session:
             await seed_initial_data(session)
     finally:

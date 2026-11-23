@@ -241,8 +241,11 @@ class CashBookService:
                 "credit": Decimal("0.00"),
             })
 
-        # 5. Sort transactions chronologically
-        raw_transactions.sort(key=lambda item: (item["timestamp"], item["id"]))
+        # 5. Sort transactions chronologically (normalize naive datetimes e.g. from SQLite)
+        def _ts_utc(ts: datetime) -> datetime:
+            return ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts.astimezone(timezone.utc)
+
+        raw_transactions.sort(key=lambda item: (_ts_utc(item["timestamp"]), item["id"]))
 
         # 6. Build formatted Cash Book Items with Running Balance starting from ZERO (0.00)
         items: List[CashBookItem] = []
@@ -289,7 +292,8 @@ class CashBookService:
                 Decimal("0.01"), rounding=ROUND_HALF_UP
             )
 
-            tx_local_dt = tx["timestamp"].astimezone(tz)
+            tx_utc_dt = _ts_utc(tx["timestamp"])
+            tx_local_dt = tx_utc_dt.astimezone(tz)
             items.append(
                 CashBookItem(
                     id=tx["id"],

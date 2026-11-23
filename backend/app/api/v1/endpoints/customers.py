@@ -24,6 +24,8 @@ router = APIRouter(prefix="/customers", tags=["Customers"])
 
 
 def _has_permission(current_user: User, permission_code: str) -> bool:
+    if getattr(current_user, "_mcp_api_key", None) is not None:
+        return permission_code in getattr(current_user, "_mcp_permissions", set())
     if current_user.role and current_user.role.code in ("owner", "super_admin"):
         return True
     user_perms = {p.code for p in (current_user.role.permissions if current_user.role else [])}

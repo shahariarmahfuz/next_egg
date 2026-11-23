@@ -56,7 +56,9 @@ class SaleService:
             db.add(batch)
             await db.flush()
 
-    async def create_sale(self, db: AsyncSession, user_id: str, sale_in: SaleCreate) -> Sale:
+    async def create_sale(
+        self, db: AsyncSession, user_id: str, sale_in: SaleCreate, *, commit: bool = True
+    ) -> Sale:
 
         """
         Creates a new Sale invoice inside a single atomic database transaction.
@@ -235,7 +237,10 @@ class SaleService:
         customer.current_balance += due_amount
         db.add(customer)
 
-        await db.commit()
+        if commit:
+            await db.commit()
+        else:
+            await db.flush()
         return await self.get_sale(db, sale.id)
 
     async def update_sale(self, db: AsyncSession, sale_id: str, sale_in: SaleUpdate) -> Sale:

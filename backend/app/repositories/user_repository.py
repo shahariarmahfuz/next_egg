@@ -52,8 +52,12 @@ class UserRepository(BaseRepository[User, UserCreate, UserUpdate]):
         role_id: Optional[str] = None,
         status: Optional[str] = None,
         exclude_owner: bool = False,
+        exclude_service_accounts: bool = True,
     ) -> tuple[Sequence[User], int]:
         query = select(User)
+
+        if exclude_service_accounts:
+            query = query.where(User.is_service_account == False)
 
         if exclude_owner:
             query = query.join(User.role).where(Role.code != "owner")

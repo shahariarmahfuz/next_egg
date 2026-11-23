@@ -25,6 +25,10 @@ class User(TimestampedBaseModel):
         String(20), default="active", nullable=False, index=True
     )  # active, inactive, suspended
 
+    is_service_account: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False, server_default=sa.text("false"), index=True
+    )
+
     recovery_mode_enabled: Mapped[bool] = mapped_column(
         Boolean, default=False, nullable=False, server_default=sa.text("false")
     )

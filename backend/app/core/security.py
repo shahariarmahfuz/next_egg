@@ -176,3 +176,24 @@ def create_recovery_session_token(subject: Any, expires_delta: Optional[timedelt
     }
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
+
+MCP_API_KEY_PREFIX = "egg_mcp_"
+
+
+def is_mcp_api_key(token: Optional[str]) -> bool:
+    """Return True if the credential string is a scoped MCP/API key."""
+    return bool(token and token.startswith(MCP_API_KEY_PREFIX))
+
+
+def hash_mcp_api_key(raw_key: str) -> str:
+    """Compute SHA-256 hex digest of a raw MCP API key."""
+    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+
+
+def generate_mcp_api_key() -> tuple[str, str, str]:
+    """Generate a new MCP API key returning (raw_key, key_prefix, key_hash)."""
+    raw_key = f"{MCP_API_KEY_PREFIX}{secrets.token_urlsafe(32)}"
+    key_prefix = raw_key[:16]
+    key_hash = hash_mcp_api_key(raw_key)
+    return raw_key, key_prefix, key_hash
+

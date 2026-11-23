@@ -25,6 +25,8 @@ from app.api.v1.endpoints import (
     reports,
     accounts,
     calculator,
+    mcp,
+    mcp_keys,
 )
 
 api_router = APIRouter()
@@ -63,3 +65,5 @@ api_router.include_router(settings.router)
 api_router.include_router(reports.router)
 api_router.include_router(accounts.router)
 api_router.include_router(calculator.router)
+api_router.include_router(mcp_keys.router)
+api_router.include_router(mcp.router)

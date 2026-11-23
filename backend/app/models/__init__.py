@@ -24,6 +24,8 @@ from app.models.farm_entry import FarmEntry
 from app.models.farm_production import FarmProduction
 from app.models.farm_delivery import FarmDelivery
 from app.models.calculator_history import CalculatorHistory
+from app.models.mcp_api_key import McpApiKey
+from app.models.mcp_idempotency import McpIdempotencyRecord
 
 __all__ = [
     "Base",
@@ -60,4 +62,6 @@ __all__ = [
     "BalanceAdjustment",
     "Currency",
     "CalculatorHistory",
+    "McpApiKey",
+    "McpIdempotencyRecord",
 ]

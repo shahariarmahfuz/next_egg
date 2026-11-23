@@ -323,22 +323,27 @@ class ExpenseService:
     # --- EXPENSES ---
 
     async def _generate_voucher_no(self, db: AsyncSession) -> str:
-        query = select(Expense.voucher_no).order_by(Expense.created_at.desc()).limit(1)
-        res = await db.execute(query)
-        last_voucher = res.scalar_one_or_none()
-        if not last_voucher:
-            return "EXP-00001"
+        res = await db.execute(select(Expense.voucher_no))
+        existing = set(res.scalars().all())
+        max_num = 0
+        for v in existing:
+            if v and v.startswith("EXP-"):
+                try:
+                    num = int(v.replace("EXP-", "", 1))
+                    if num > max_num:
+                        max_num = num
+                except ValueError:
+                    pass
 
-        try:
-            numeric_part = int(last_voucher.replace("EXP-", ""))
-            return f"EXP-{(numeric_part + 1):05d}"
-        except ValueError:
-            count_res = await db.execute(select(func.count(Expense.id)))
-            count = (count_res.scalar() or 0) + 1
-            return f"EXP-{count:05d}"
+        candidate_num = max_num + 1
+        candidate = f"EXP-{candidate_num:05d}"
+        while candidate in existing:
+            candidate_num += 1
+            candidate = f"EXP-{candidate_num:05d}"
+        return candidate
 
     async def create_expense(
-        self, db: AsyncSession, data: ExpenseCreate, user_id: str
+        self, db: AsyncSession, data: ExpenseCreate, user_id: str, *, commit: bool = True
     ) -> ExpenseResponse:
         # Check category existence
         cat_res = await db.execute(
@@ -365,7 +370,10 @@ class ExpenseService:
         )
 
         db.add(expense)
-        await db.commit()
+        if commit:
+            await db.commit()
+        else:
+            await db.flush()
 
         # Re-fetch with relationships loaded
         query = (

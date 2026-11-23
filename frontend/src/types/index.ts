@@ -21,6 +21,7 @@ export * from "./supplier_payment";
 export * from "./supplier_other_transaction";
 export * from "./user";
 export * from "./report";
+export * from "./mcp_key";
 
 export interface CustomerFinancialSummary {
   customer_id: string;

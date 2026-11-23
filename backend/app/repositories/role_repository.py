@@ -45,7 +45,10 @@ class RoleRepository(BaseRepository[Role, dict, dict]):
     async def get_user_count_by_role(self, db: AsyncSession, role_id: str) -> int:
         from app.models.user import User
         from sqlalchemy import func
-        query = select(func.count(User.id)).where(User.role_id == role_id)
+        query = select(func.count(User.id)).where(
+            User.role_id == role_id,
+            User.is_service_account == False,
+        )
         res = await db.execute(query)
         return res.scalar() or 0
 

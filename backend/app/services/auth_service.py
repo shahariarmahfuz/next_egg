@@ -36,6 +36,9 @@ class AuthService:
         if not user:
             raise UnauthorizedException("Invalid credentials")
 
+        if getattr(user, "is_service_account", False):
+            raise UnauthorizedException("Invalid credentials")
+
         if not verify_password(password, user.password_hash):
             raise UnauthorizedException("Invalid credentials")
 
@@ -78,6 +81,9 @@ class AuthService:
             user = await user_repository.get_by_email(db, login_data.username)
 
         if not user:
+            raise UnauthorizedException("Invalid credentials")
+
+        if getattr(user, "is_service_account", False):
             raise UnauthorizedException("Invalid credentials")
 
         if user.status != "active":
@@ -157,7 +163,7 @@ class AuthService:
         if not user and "@" in username_or_email:
             user = await user_repository.get_by_email(db, username_or_email)
 
-        if not user:
+        if not user or getattr(user, "is_service_account", False):
             raise BadRequestException("Invalid recovery credentials.")
 
         if not user.recovery_mode_enabled:
@@ -248,7 +254,7 @@ class AuthService:
             raise UnauthorizedException("Invalid or expired refresh token")
 
         user = await user_repository.get_by_id_with_role(db, user_id)
-        if not user or user.status != "active":
+        if not user or user.status != "active" or getattr(user, "is_service_account", False):
             raise UnauthorizedException("User inactive or no longer exists")
 
         permissions = await self.get_user_permissions(db, user)

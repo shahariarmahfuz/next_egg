@@ -52,6 +52,7 @@ const MODULE_DISPLAY_NAMES: Record<string, string> = {
   accounts: "Accounts & Ledger",
   farm: "Farm Operations",
   calculator: "Calculators",
+  mcp: "MCP & API Keys",
   profile: "User Profile",
   settings: "System Settings",
 };
@@ -79,6 +80,7 @@ const MODULE_ORDER = [
   "accounts",
   "farm",
   "calculator",
+  "mcp",
   "profile",
   "settings",
 ];
@@ -153,7 +155,10 @@ function sortPermissions(perms: PermissionItem[]): PermissionItem[] {
   });
 }
 
-const OWNER_ONLY_PERMISSION_CODES = new Set(["customer.ledger.summary.view"]);
+const OWNER_ONLY_PERMISSION_CODES = new Set([
+  "customer.ledger.summary.view",
+  "mcp_key.manage",
+]);
 
 export function RolePermissionMatrix({ role, allPermissions, onSaved, onDeleteRole }: RolePermissionMatrixProps) {
   const queryClient = useQueryClient();

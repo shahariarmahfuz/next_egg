@@ -51,7 +51,14 @@ async def get_cash_book(
     "/cash-out",
     response_model=ResponseModel[CashOutResponse],
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(RequirePermission(["accounts.cash_out.create", "accounts.cash_book.view"]))],
+    dependencies=[
+        Depends(
+            RequirePermission(
+                ["accounts.cash_out.create", "accounts.cash_book.view"],
+                api_key_permissions=["accounts.cash_out.create"],
+            )
+        )
+    ],
 )
 async def create_cash_out(
     data: CashOutCreate,

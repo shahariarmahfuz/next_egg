@@ -98,7 +98,10 @@ async def get_me(
     db: AsyncSession = Depends(get_db),
 ):
     """Fetch current authenticated user profile, active role, and permission list."""
-    permissions = await auth_service.get_user_permissions(db, current_user)
+    if getattr(current_user, "_mcp_api_key", None) is not None:
+        permissions = sorted(list(getattr(current_user, "_mcp_permissions", set())))
+    else:
+        permissions = await auth_service.get_user_permissions(db, current_user)
     user_data = UserResponse.model_validate(current_user)
 
     return ResponseModel[dict](

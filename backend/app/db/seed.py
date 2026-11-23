@@ -180,6 +180,9 @@ DEFAULT_PERMISSIONS = [
 
     # Calculator module
     {"code": "calculator.view", "name": "View & Use Calculators", "module": "calculator", "description": "Access and use business product calculators"},
+
+    # MCP & API Keys module
+    {"code": "mcp_key.manage", "name": "Manage MCP & API Keys", "module": "mcp", "description": "Create, configure, disable, revoke, and monitor MCP & API keys"},
 ]
 
 DEFAULT_ROLES = [
@@ -276,6 +279,7 @@ async def seed_initial_data(db: AsyncSession) -> None:
         "customer.balance.adjustment.delete",
         "supplier.balance.adjustment.delete",
         "customer.ledger.summary.view",
+        "mcp_key.manage",
         "farm.delete",
         "farm.production.delete",
         "farm.delivery.delete",

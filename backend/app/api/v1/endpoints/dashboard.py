@@ -31,7 +31,10 @@ async def get_dashboard_summary(
     is_filtered = start_date is not None or end_date is not None
     required_perm = "dashboard.filtered.view" if is_filtered else "dashboard.view"
 
-    if current_user.role and current_user.role.code in ["owner", "super_admin"]:
+    if getattr(current_user, "_mcp_api_key", None) is not None:
+        if required_perm not in getattr(current_user, "_mcp_permissions", set()):
+            raise ForbiddenException(f"API key permission denied. Required permission: {required_perm}")
+    elif current_user.role and current_user.role.code in ["owner", "super_admin"]:
         pass
     else:
         if not current_user.role or not current_user.role.permissions:

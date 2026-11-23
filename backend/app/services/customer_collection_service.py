@@ -18,7 +18,12 @@ from app.schemas.customer_collection import (
 
 class CustomerCollectionService:
     async def create_collection(
-        self, db: AsyncSession, user_id: str, collection_in: CustomerCollectionCreate
+        self,
+        db: AsyncSession,
+        user_id: str,
+        collection_in: CustomerCollectionCreate,
+        *,
+        commit: bool = True,
     ) -> CustomerCollection:
         """
         Creates a new Customer Collection voucher inside a single database transaction.
@@ -102,14 +107,18 @@ class CustomerCollectionService:
             )
             db.add(log_entry)
 
-            # 8. Single Transaction Commit
-            await db.commit()
+            # 8. Single Transaction Commit (or flush for outer atomic batch)
+            if commit:
+                await db.commit()
+            else:
+                await db.flush()
 
             # Fetch fresh model with relationships loaded
             return await self.get_collection(db, collection.id)
 
         except Exception as e:
-            await db.rollback()
+            if commit:
+                await db.rollback()
             logger.error(f"Failed to create customer collection: {str(e)}")
             raise e
 

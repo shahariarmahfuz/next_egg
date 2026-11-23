@@ -13,22 +13,27 @@ from app.schemas.cash_out import CashOutCreate, CashOutResponse, CashOutUpdate
 class CashOutService:
     async def _generate_cash_out_no(self, db: AsyncSession) -> str:
         """Generates sequential voucher number, e.g. CO-00001"""
-        query = select(CashOut.cash_out_no).order_by(CashOut.created_at.desc()).limit(1)
-        res = await db.execute(query)
-        last_no = res.scalar_one_or_none()
-        if not last_no:
-            return "CO-00001"
+        res = await db.execute(select(CashOut.cash_out_no))
+        existing = set(res.scalars().all())
+        max_num = 0
+        for v in existing:
+            if v and v.startswith("CO-"):
+                try:
+                    num = int(v.replace("CO-", "", 1))
+                    if num > max_num:
+                        max_num = num
+                except ValueError:
+                    pass
 
-        try:
-            numeric_part = int(last_no.replace("CO-", ""))
-            return f"CO-{(numeric_part + 1):05d}"
-        except ValueError:
-            count_res = await db.execute(select(func.count(CashOut.id)))
-            count = (count_res.scalar() or 0) + 1
-            return f"CO-{count:05d}"
+        candidate_num = max_num + 1
+        candidate = f"CO-{candidate_num:05d}"
+        while candidate in existing:
+            candidate_num += 1
+            candidate = f"CO-{candidate_num:05d}"
+        return candidate
 
     async def create_cash_out(
-        self, db: AsyncSession, user_id: str, data: CashOutCreate
+        self, db: AsyncSession, user_id: str, data: CashOutCreate, *, commit: bool = True
     ) -> CashOutResponse:
         if data.amount <= 0:
             raise HTTPException(
@@ -60,7 +65,10 @@ class CashOutService:
             created_by_id=user_id,
         )
         db.add(cash_out)
-        await db.commit()
+        if commit:
+            await db.commit()
+        else:
+            await db.flush()
         await db.refresh(cash_out)
 
         # Fetch with user

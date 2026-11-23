@@ -62,6 +62,11 @@ A full-stack **Inventory, Sales, Purchases, Returns, Farm Production, Cash Book 
 - **Settings (`/settings`, `/settings/print`, `/settings/stock-report`, `/settings/supplier-print`)**: Business profile, timezone, multi-currency configuration (`/api/v1/currencies`), tracked stock-report customer, and print defaults.
 - **RBAC, Users & Audit Logs (`/users`, `/roles`, `/profile`)**: Fine-grained role/permission enforcement across endpoints and UI routes, JWT access/refresh auth (`Remember Me`), activity logging, and verification-protected deletions.
 
+### AI Automation, Remote MCP Server & Scoped API Keys
+- **Native Remote Streamable HTTP MCP Server (`/api/v1/mcp`)**: Built directly into FastAPI with **72 tools** across all operational & reporting modules, dynamic per-key tool filtering, Smart Entity Resolver (including customer `physical_page_number` lookup), dry-run **`reconcile_daily_cash`**, and atomic idempotent **`commit_daily_batch`**.
+- **Dual-Scope API Keys (`/mcp-keys`)**: Owner-managed (`mcp_key.manage`, delegatable via `/roles`) `egg_mcp_...` keys with preset scopes, hard guardrails blocking admin/hard-delete routes, hidden service-account actor attribution (`MCP: <Key Name>`), and 1-click config copy for Antigravity, Codex, Claude/Cursor, and cURL.
+- See **[MCP_README.md](./MCP_README.md)** for full setup instructions and the complete 72-tool reference.
+
 ---
 
 ## 2. Architecture & Single-Container Model
@@ -115,13 +120,15 @@ next_egg/
 ├── docker-compose.yml          # Multi-container development setup (backend + frontend + nginx)
 ├── docker-compose.prod.yml     # Multi-container production setup
 ├── .env.example                # Environment variable template
+├── MCP_README.md               # Remote MCP Server, Scoped API Keys & 72-tool reference
 ├── PRODUCTION_CHECKLIST.md     # Production verification checklist
 ├── backend/
 │   ├── alembic/                # Alembic migrations
 │   ├── app/
-│   │   ├── api/v1/endpoints/   # REST API routers (sales, returns, cash book, farm, reports, etc.)
+│   │   ├── api/v1/endpoints/   # REST API routers (sales, returns, cash book, farm, mcp, reports, etc.)
 │   │   ├── core/               # Config, security, datetime & logging utilities
 │   │   ├── db/                 # Session, Base, seed.py & seeds/
+│   │   ├── mcp/                # Native Streamable HTTP MCP protocol, permissions, resolver, batch & tools
 │   │   ├── models/             # SQLAlchemy models
 │   │   ├── repositories/       # Data access & report aggregate queries
 │   │   ├── schemas/            # Pydantic v2 request/response schemas
@@ -202,7 +209,7 @@ Frontend runs at `http://localhost:3000`.
 
 ## 6. Testing
 
-Backend tests live under `backend/tests/` (covering Cash Book invariants, Cash Out flow & RBAC, Daily Cash & Stock Reports, Report Filters, FIFO Profit Dashboard, Purchase Edit Reconciliation, Sale/Product Return & Hard Delete flows, Pricing Precision, and Remember Me auth):
+Backend tests live under `backend/tests/` (covering Cash Book invariants, Cash Out flow & RBAC, Daily Cash & Stock Reports, Report Filters, FIFO Profit Dashboard, Purchase Edit Reconciliation, Sale/Product Return & Hard Delete flows, Pricing Precision, Remember Me auth, and Native MCP Server / Dual-Scope API Key workflows in `tests/test_mcp_server.py`):
 
 ```bash
 cd backend
@@ -279,6 +286,7 @@ On initial database initialization (`backend/app/db/seed.py`), the following acc
 
 ## 10. Additional Documentation
 
+- [MCP_README.md](./MCP_README.md) — Remote Streamable HTTP MCP Server, Dual-Scope API Keys, 72-tool reference & client setup (Antigravity, Codex, Claude, Cursor)
 - [PRODUCTION_CHECKLIST.md](./PRODUCTION_CHECKLIST.md) — Pre-launch verification steps
 - [docs/architecture.md](./docs/architecture.md) — System architecture overview
 - [docs/deployment_guide.md](./docs/deployment_guide.md) & [docs/production_startup_guide.md](./docs/production_startup_guide.md) — Deployment and startup details

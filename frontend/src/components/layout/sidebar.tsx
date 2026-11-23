@@ -44,6 +44,7 @@ import {
   Calculator,
   Egg,
   History,
+  KeyRound,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -482,6 +483,7 @@ export function SidebarContent({
   const showCalculators = hasPermission("calculator.view");
   const showUsers = hasPermission("user.view");
   const showRoles = hasPermission("role.view");
+  const showMcpKeys = hasPermission("mcp_key.manage");
   const showArchitecture = user?.role?.code === "owner";
   const showApiStatus = user?.role?.code === "owner";
   const showSecurity = hasPermission("security.view");
@@ -505,6 +507,7 @@ export function SidebarContent({
     showCalculators,
     showUsers,
     showRoles,
+    showMcpKeys,
     showArchitecture,
     showApiStatus,
     showSecurity,
@@ -1399,6 +1402,25 @@ export function SidebarContent({
             isActive={pathname === "/roles"}
             collapsed={collapsed}
             onNavigate={onNavigate}
+          />
+        )}
+
+        {/* MCP & API Keys (Violet / AI) */}
+        {showMcpKeys && (
+          <NavItem
+            href="/mcp-keys"
+            icon={KeyRound}
+            iconColor="text-violet-500 dark:text-violet-400"
+            activeColorClass={violetActive}
+            label="MCP & API Keys"
+            isActive={pathname === "/mcp-keys"}
+            collapsed={collapsed}
+            onNavigate={onNavigate}
+            badge={
+              <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4 border-violet-300 dark:border-violet-700 text-violet-600 dark:text-violet-400 font-medium">
+                AI
+              </Badge>
+            }
           />
         )}
 

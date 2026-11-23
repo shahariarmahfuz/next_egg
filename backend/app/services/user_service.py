@@ -50,7 +50,7 @@ class UserService:
 
     async def update_user(self, db: AsyncSession, user_id: str, user_in: UserUpdate, current_user: User) -> User:
         user = await user_repository.get_by_id_with_role(db, user_id)
-        if not user:
+        if not user or getattr(user, "is_service_account", False):
             raise NotFoundException(f"User with ID '{user_id}' not found.")
 
         # If target user is Owner and caller is NOT Owner -> Return 404 Not Found (Hide Owner exists!)
@@ -85,7 +85,7 @@ class UserService:
 
     async def get_user(self, db: AsyncSession, user_id: str, current_user: User) -> User:
         user = await user_repository.get_by_id_with_role(db, user_id)
-        if not user:
+        if not user or getattr(user, "is_service_account", False):
             raise NotFoundException(f"User with ID '{user_id}' not found.")
 
         # If target user is Owner and caller is NOT Owner -> Return 404 Not Found
@@ -112,7 +112,7 @@ class UserService:
 
     async def delete_user(self, db: AsyncSession, user_id: str, current_user: User) -> bool:
         user = await user_repository.get_by_id_with_role(db, user_id)
-        if not user:
+        if not user or getattr(user, "is_service_account", False):
             raise NotFoundException(f"User with ID '{user_id}' not found.")
 
         # Target user is Owner -> If caller is NOT Owner, return 404 Not Found. If caller is Owner, block deletion!
@@ -140,7 +140,7 @@ class UserService:
             raise ForbiddenException("Only the System Owner can enable Recovery Mode.")
 
         user = await user_repository.get_by_id_with_role(db, user_id)
-        if not user:
+        if not user or getattr(user, "is_service_account", False):
             raise NotFoundException(f"User with ID '{user_id}' not found.")
 
         # Generate secure recovery code
@@ -176,7 +176,7 @@ class UserService:
             raise ForbiddenException("Only the System Owner can disable Recovery Mode.")
 
         user = await user_repository.get_by_id_with_role(db, user_id)
-        if not user:
+        if not user or getattr(user, "is_service_account", False):
             raise NotFoundException(f"User with ID '{user_id}' not found.")
 
         user.recovery_mode_enabled = False

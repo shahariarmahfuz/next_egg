@@ -47,6 +47,12 @@ import {
   HealthCheckData,
   LoginRequest,
   LowStockProductItem,
+  McpActivityItem,
+  McpKeyCreatePayload,
+  McpKeyCreateResponse,
+  McpKeyItem,
+  McpKeyMetaResponse,
+  McpKeyUpdatePayload,
   PaginatedResult,
   PermissionItem,
   ProductCreatePayload,
@@ -1029,6 +1035,36 @@ export const calculatorService = {
     if (params.timezone) search.append("timezone", params.timezone);
     const qs = search.toString();
     return http.delete<{ deleted_count: number }>(`/calculators/history${qs ? `?${qs}` : ""}`);
+  },
+};
+
+export const mcpKeyService = {
+  getMeta: async () => {
+    return http.get<McpKeyMetaResponse>("/mcp-keys/meta");
+  },
+  listKeys: async () => {
+    return http.get<McpKeyItem[]>("/mcp-keys");
+  },
+  createKey: async (payload: McpKeyCreatePayload) => {
+    return http.post<McpKeyCreateResponse>("/mcp-keys", payload);
+  },
+  updateKey: async (id: string, payload: McpKeyUpdatePayload) => {
+    return http.put<McpKeyItem>(`/mcp-keys/${id}`, payload);
+  },
+  rotateKey: async (id: string) => {
+    return http.post<McpKeyCreateResponse>(`/mcp-keys/${id}/rotate`);
+  },
+  revokeKey: async (id: string) => {
+    return http.delete<McpKeyItem>(`/mcp-keys/${id}`);
+  },
+  getActivity: async (params?: {
+    key_id?: string;
+    tool_name?: string;
+    status_filter?: string;
+    page?: number;
+    size?: number;
+  }) => {
+    return http.get<PaginatedResult<McpActivityItem>>("/mcp-keys/activity", params);
   },
 };
 
