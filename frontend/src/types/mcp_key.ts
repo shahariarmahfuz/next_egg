@@ -1,3 +1,5 @@
+export type McpToolMode = "full" | "slm_compact";
+
 export interface McpPermissionMeta {
   code: string;
   name: string;
@@ -8,17 +10,35 @@ export interface McpPermissionMeta {
   description: string;
 }
 
+export interface McpToolModeMeta {
+  code: McpToolMode;
+  name: string;
+  description: string;
+}
+
 export interface McpKeyPreset {
   code: string;
   name: string;
   description: string;
+  default_tool_mode?: McpToolMode;
   permissions: string[];
+}
+
+export interface McpCopyableUser {
+  id: string;
+  full_name: string;
+  username: string;
+  role_name: string;
+  role_code: string;
+  assignable_permissions: string[];
+  excluded_forbidden_permissions: string[];
 }
 
 export interface McpKeyMetaResponse {
   endpoint_path: string;
   permissions: McpPermissionMeta[];
   presets: McpKeyPreset[];
+  tool_modes?: McpToolModeMeta[];
   forbidden_permissions: string[];
 }
 
@@ -29,6 +49,9 @@ export interface McpKeyItem {
   key_prefix: string;
   permissions: string[];
   preset_code?: string | null;
+  tool_mode?: McpToolMode;
+  copied_from_user_id?: string | null;
+  copied_from_user_name?: string | null;
   is_active: boolean;
   is_expired: boolean;
   expires_at?: string | null;
@@ -47,6 +70,8 @@ export interface McpKeyCreatePayload {
   name: string;
   description?: string | null;
   preset_code?: string | null;
+  tool_mode?: McpToolMode;
+  copy_from_user_id?: string | null;
   permissions?: string[];
   expires_at?: string | null;
 }
@@ -55,6 +80,8 @@ export interface McpKeyUpdatePayload {
   name?: string;
   description?: string | null;
   preset_code?: string | null;
+  tool_mode?: McpToolMode;
+  copy_from_user_id?: string | null;
   permissions?: string[];
   is_active?: boolean;
   expires_at?: string | null;

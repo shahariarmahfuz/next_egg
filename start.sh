@@ -32,7 +32,8 @@ from app.db.seed import seed_initial_data
 
 def ensure_compat_columns(sync_conn):
     inspector = inspect(sync_conn)
-    if 'users' in inspector.get_table_names():
+    table_names = set(inspector.get_table_names())
+    if 'users' in table_names:
         user_cols = {c['name'] for c in inspector.get_columns('users')}
         if 'is_service_account' not in user_cols:
             sync_conn.execute(
@@ -40,6 +41,16 @@ def ensure_compat_columns(sync_conn):
             )
             sync_conn.execute(
                 text('CREATE INDEX IF NOT EXISTS ix_users_is_service_account ON users (is_service_account)')
+            )
+    if 'mcp_api_keys' in table_names:
+        mcp_cols = {c['name'] for c in inspector.get_columns('mcp_api_keys')}
+        if 'tool_mode' not in mcp_cols:
+            sync_conn.execute(
+                text(\"ALTER TABLE mcp_api_keys ADD COLUMN tool_mode VARCHAR(30) NOT NULL DEFAULT 'full'\")
+            )
+        if 'copied_from_user_id' not in mcp_cols:
+            sync_conn.execute(
+                text('ALTER TABLE mcp_api_keys ADD COLUMN copied_from_user_id VARCHAR(36)')
             )
 
 async def init_db():

@@ -2,7 +2,9 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { Check, Copy, KeyRound, ShieldAlert, Terminal } from "lucide-react";
+import { Bot, Check, Copy, KeyRound, ShieldAlert, Terminal } from "lucide-react";
+import { McpToolMode } from "@/types";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -20,6 +22,7 @@ interface McpKeySecretModalProps {
   keyName: string;
   rawApiKey?: string | null;
   keyPrefix?: string;
+  toolMode?: McpToolMode;
   endpointUrl: string;
   restBaseUrl: string;
 }
@@ -30,12 +33,27 @@ export function McpKeySecretModal({
   keyName,
   rawApiKey,
   keyPrefix,
+  toolMode = "full",
   endpointUrl,
   restBaseUrl,
 }: McpKeySecretModalProps) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const secretDisplay = rawApiKey || `${keyPrefix || "egg_mcp_"}<YOUR_SAVED_SECRET>`;
+  const slmEndpointUrl = `${endpointUrl}?profile=slm`;
+
+  const customAiSnippet = `# Next Egg AI / Small Language Model (Compact SLM) MCP Client
+MCP_URL = "${toolMode === "slm_compact" ? endpointUrl : slmEndpointUrl}"
+HEADERS = {
+    "Content-Type": "application/json",
+    "Authorization": "Bearer ${secretDisplay}",
+}
+
+# 1. Discover Compact AI Tools (<=16 focused tools, low-token schemas)
+# POST MCP_URL {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+
+# 2. Bootstrap Business Context (products, expense categories, cash_in_hand)
+# POST MCP_URL {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "get_business_context", "arguments": {}}}`;
 
   const antigravityJson = JSON.stringify(
     {
@@ -90,12 +108,23 @@ http_headers = { Authorization = "Bearer ${secretDisplay}" }`;
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
+          <DialogTitle className="flex flex-wrap items-center gap-2">
             <KeyRound className="h-5 w-5 text-violet-500" />
-            {rawApiKey ? `Save Your MCP Secret Key — ${keyName}` : `Agent Setup Guide — ${keyName}`}
+            <span>{rawApiKey ? `Save Your MCP Secret Key — ${keyName}` : `AI Agent Setup Guide — ${keyName}`}</span>
+            <Badge
+              variant="outline"
+              className={`text-[11px] gap-1 ${
+                toolMode === "slm_compact"
+                  ? "border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+                  : ""
+              }`}
+            >
+              <Bot className="h-3 w-3" />
+              {toolMode === "slm_compact" ? "Compact AI (SLM)" : "Full MCP"}
+            </Badge>
           </DialogTitle>
           <DialogDescription>
-            Use this Remote Streamable HTTP MCP configuration in Antigravity, Codex, Claude, Cursor, or your own automation scripts.
+            Purpose-built for AI Agents — connect your Custom/Local AI model (Nemotron, Qwen), Antigravity, Codex, Claude, Cursor, or automation scripts.
           </DialogDescription>
         </DialogHeader>
 
@@ -139,8 +168,9 @@ http_headers = { Authorization = "Bearer ${secretDisplay}" }`;
           </div>
         )}
 
-        <Tabs defaultValue="antigravity" className="w-full">
-          <TabsList className="grid grid-cols-2 sm:grid-cols-4 w-full h-auto">
+        <Tabs defaultValue={toolMode === "slm_compact" ? "custom_ai" : "antigravity"} className="w-full">
+          <TabsList className="grid grid-cols-2 sm:grid-cols-5 w-full h-auto">
+            <TabsTrigger value="custom_ai" className="text-xs py-1.5">Custom AI / SLM</TabsTrigger>
             <TabsTrigger value="antigravity" className="text-xs py-1.5">Antigravity</TabsTrigger>
             <TabsTrigger value="codex" className="text-xs py-1.5">Codex</TabsTrigger>
             <TabsTrigger value="claude" className="text-xs py-1.5">Claude / Cursor</TabsTrigger>
@@ -148,6 +178,7 @@ http_headers = { Authorization = "Bearer ${secretDisplay}" }`;
           </TabsList>
 
           {[
+            { id: "custom_ai", title: "Custom / Local AI Model (SLM Compact Profile)", code: customAiSnippet },
             { id: "antigravity", title: "Antigravity mcp_config.json", code: antigravityJson },
             { id: "codex", title: "Codex ~/.codex/config.toml", code: codexToml },
             { id: "claude", title: "Claude / Cursor mcp.json", code: claudeCursorJson },

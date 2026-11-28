@@ -212,23 +212,54 @@ _READ_ONLY_PERMS = sorted(
     if p["category"] == "view" and p["code"] != "customer.ledger.summary.view"
 )
 
+MCP_TOOL_MODES: List[Dict[str, Any]] = [
+    {
+        "code": "slm_compact",
+        "name": "Compact AI / Small Model Mode (SLM)",
+        "description": (
+            "Exposes focused daily business tools (~16 tools) with compact schemas and concise JSON responses. "
+            "Built specifically for custom/local 4B AI models (Nemotron, Qwen) and fast CPU inference."
+        ),
+    },
+    {
+        "code": "full",
+        "name": "Full Enterprise MCP Mode",
+        "description": (
+            "Exposes all permitted tools (up to 77 tools) including bulk reconciliation, purchases, suppliers, "
+            "returns, and farm operations. Ideal for frontier AI clients (Antigravity, Claude, Codex)."
+        ),
+    },
+]
+
+VALID_MCP_TOOL_MODES = {m["code"] for m in MCP_TOOL_MODES}
+
 MCP_KEY_PRESETS: List[Dict[str, Any]] = [
     {
         "code": "daily_entry_add_only",
         "name": "Daily Entry (Add-Only)",
         "description": "Best for daily AI entry & Cash-in-Hand matching: view/create Sales, Collections, Expenses, Cash Outs, Customers, and Daily Reports. No edits or deletes.",
+        "default_tool_mode": "full",
+        "permissions": sorted(_DAILY_ENTRY_PERMS),
+    },
+    {
+        "code": "slm_daily_agent",
+        "name": "AI Daily Agent (Compact SLM)",
+        "description": "Recommended for custom/local AI assistants (Nemotron/Qwen): safe add-only daily sales, cash-sale remainder, collections, cash-out tracking, expenses, and daily reports in Compact SLM mode.",
+        "default_tool_mode": "slm_compact",
         "permissions": sorted(_DAILY_ENTRY_PERMS),
     },
     {
         "code": "full_ops_add_only",
         "name": "Full Operations (Add-Only)",
         "description": "View/create across all modules including Purchases, Suppliers, Returns, and Farm Operations. No edits or deletes.",
+        "default_tool_mode": "full",
         "permissions": _FULL_OPS_ADD_ONLY_PERMS,
     },
     {
         "code": "read_only",
         "name": "Read-Only Analyst",
         "description": "Strict read-only access for checking Cash Book, dues, stock, and daily reports with zero write capabilities.",
+        "default_tool_mode": "full",
         "permissions": _READ_ONLY_PERMS,
     },
 ]

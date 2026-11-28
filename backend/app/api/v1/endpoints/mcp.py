@@ -31,6 +31,20 @@ def _wants_strict_sse(request: Request) -> bool:
     return "text/event-stream" in accept and "application/json" not in accept and "*/*" not in accept
 
 
+def _resolve_tool_mode(request: Request, api_key) -> str:
+    raw = (
+        request.query_params.get("profile")
+        or request.query_params.get("mode")
+        or request.headers.get("X-MCP-Profile")
+        or ""
+    ).strip().lower()
+    if raw in ("slm", "slm_compact", "compact"):
+        return "slm_compact"
+    if raw in ("full", "enterprise"):
+        return "full"
+    return getattr(api_key, "tool_mode", None) or "full"
+
+
 @router.post("")
 @router.post("/", include_in_schema=False)
 async def mcp_endpoint(
@@ -39,6 +53,7 @@ async def mcp_endpoint(
 ):
     """
     Remote Streamable HTTP MCP endpoint (`/api/v1/mcp`).
+    Supports optional `?profile=slm` or `X-MCP-Profile: slm_compact` override on top of each key's configured `tool_mode`.
     Authenticates exclusively with scoped MCP API keys (`Authorization: Bearer egg_mcp_...` or `X-API-Key`).
     """
     raw_key = _extract_api_key(request)
@@ -83,6 +98,7 @@ async def mcp_endpoint(
     api_key_name = api_key.name
     user_id = service_user.id
     actor_name = service_user.full_name
+    effective_tool_mode = _resolve_tool_mode(request, api_key)
     # Persist last_used_at / usage_count updates from authenticate_key cleanly before tools run
     await db.commit()
 
@@ -96,6 +112,7 @@ async def mcp_endpoint(
         user_id=user_id,
         actor_name=actor_name,
         ip_address=ip_addr,
+        tool_mode=effective_tool_mode,
     )
 
     result = await process_mcp_payload(db, ctx, payload)

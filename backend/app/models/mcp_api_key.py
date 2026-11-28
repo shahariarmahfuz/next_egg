@@ -19,6 +19,10 @@ class McpApiKey(TimestampedBaseModel):
     key_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     permissions_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     preset_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    tool_mode: Mapped[str] = mapped_column(
+        String(30), default="full", nullable=False, server_default=sa.text("'full'")
+    )
+    copied_from_user_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     is_active: Mapped[bool] = mapped_column(
         Boolean, default=True, nullable=False, server_default=sa.text("true"), index=True
     )

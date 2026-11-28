@@ -19,9 +19,10 @@ import {
   Settings2,
   ShieldAlert,
   Trash2,
+  Users,
 } from "lucide-react";
 import { mcpKeyService } from "@/services/api";
-import { McpKeyCreateResponse, McpKeyItem } from "@/types";
+import { McpKeyCreateResponse, McpKeyItem, McpToolMode } from "@/types";
 import { HasPermission } from "@/providers/auth-provider";
 import { PageHeader } from "@/components/common/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -53,6 +54,7 @@ export default function McpKeysPage() {
     keyName: string;
     rawApiKey?: string | null;
     keyPrefix?: string;
+    toolMode?: McpToolMode;
   }>({ open: false, keyName: "" });
 
   const [confirmRotateKey, setConfirmRotateKey] = useState<McpKeyItem | null>(null);
@@ -127,6 +129,7 @@ export default function McpKeysPage() {
           keyName: res.data.key.name,
           rawApiKey: res.data.raw_api_key,
           keyPrefix: res.data.key.key_prefix,
+          toolMode: res.data.key.tool_mode,
         });
       }
     },
@@ -175,6 +178,7 @@ export default function McpKeysPage() {
       keyName: created.key.name,
       rawApiKey: created.raw_api_key,
       keyPrefix: created.key.key_prefix,
+      toolMode: created.key.tool_mode,
     });
   };
 
@@ -210,8 +214,8 @@ export default function McpKeysPage() {
     >
       <div className="space-y-6">
         <PageHeader
-          title="MCP & API Keys"
-          description="Create scoped API keys for AI agents (Antigravity, Codex, Claude) and bots with per-key RBAC permissions and Cash-in-Hand reconciliation tools."
+          title="AI & MCP API Keys"
+          description="Purpose-built MCP server for AI agents (Custom/Local 4B AI models in Compact SLM mode as well as Antigravity, Codex, and Claude). Copy permissions from any user or pick a safe AI preset."
           action={
             <Button
               onClick={() => {
@@ -232,11 +236,14 @@ export default function McpKeysPage() {
             <div className="space-y-1 min-w-0">
               <div className="flex items-center gap-2 text-xs font-semibold text-violet-600 dark:text-violet-400">
                 <Bot className="h-4 w-4" />
-                Remote Streamable HTTP MCP Endpoint
+                Remote Streamable HTTP MCP Server (Built for AI Agents &amp; Local SLMs)
               </div>
-              <code className="text-xs sm:text-sm font-mono break-all text-foreground">
+              <code className="text-xs sm:text-sm font-mono break-all text-foreground block">
                 {endpointUrl}
               </code>
+              <p className="text-[11px] text-muted-foreground">
+                Supports zero-math Bangla daily workflows (cash-sale remainder, customer snapshot, collection vs cash-out status) and <code className="font-mono">?profile=slm</code> for small 4B AI models.
+              </p>
             </div>
             <Button
               type="button"
@@ -306,7 +313,12 @@ export default function McpKeysPage() {
                   const isRevoked = Boolean(item.revoked_at);
                   const presetName =
                     (item.preset_code && presetLabelMap.get(item.preset_code)) ||
-                    (item.preset_code === "custom" ? "Custom Permissions" : "Custom");
+                    (item.preset_code === "user_copy"
+                      ? "Copied from User"
+                      : item.preset_code === "custom"
+                      ? "Custom Permissions"
+                      : "Custom");
+                  const isSlm = item.tool_mode === "slm_compact";
 
                   return (
                     <Card
@@ -320,6 +332,16 @@ export default function McpKeysPage() {
                           <div className="flex flex-wrap items-center gap-2">
                             <CardTitle className="text-base font-bold">{item.name}</CardTitle>
                             {renderStatusBadge(item)}
+                            <Badge
+                              variant="outline"
+                              className={`text-[11px] gap-1 ${
+                                isSlm
+                                  ? "border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+                                  : "border-border"
+                              }`}
+                            >
+                              {isSlm ? "Compact AI (SLM)" : "Full MCP"}
+                            </Badge>
                             <Badge variant="outline" className="text-[11px] font-mono">
                               {item.key_prefix}...
                             </Badge>
@@ -345,6 +367,7 @@ export default function McpKeysPage() {
                                 keyName: item.name,
                                 rawApiKey: null,
                                 keyPrefix: item.key_prefix,
+                                toolMode: item.tool_mode,
                               })
                             }
                           >
@@ -411,6 +434,12 @@ export default function McpKeysPage() {
                           <span>
                             Scope: <strong className="text-foreground">{presetName}</strong> ({item.permissions.length} perms)
                           </span>
+                          {item.copied_from_user_name && (
+                            <span className="inline-flex items-center gap-1">
+                              <Users className="h-3 w-3 text-sky-500" />
+                              Copied from: <strong className="text-foreground">{item.copied_from_user_name}</strong>
+                            </span>
+                          )}
                           <span>
                             Calls: <strong className="text-foreground">{item.usage_count}</strong>
                           </span>
@@ -583,6 +612,7 @@ export default function McpKeysPage() {
           keyName={secretModalState.keyName}
           rawApiKey={secretModalState.rawApiKey}
           keyPrefix={secretModalState.keyPrefix}
+          toolMode={secretModalState.toolMode}
           endpointUrl={endpointUrl}
           restBaseUrl={restBaseUrl}
         />

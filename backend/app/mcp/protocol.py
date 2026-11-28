@@ -8,16 +8,25 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 
 MCP_SERVER_INSTRUCTIONS = (
-    "You are connected to the next_egg Business Management System MCP Server. "
+    "You are connected to the next_egg Business Management System MCP Server — "
+    "purpose-built for AI Agents (supporting both frontier agents and Compact SLM local AI models). "
     "Key rules:\n"
     "1. NEVER invent customer, product, supplier, farm, or expense category IDs. "
-    "All write tools resolve names, codes, and customer physical ledger page numbers (e.g. '12'). "
-    "If a lookup is ambiguous or missing, present the candidates to the user and ask for confirmation.\n"
-    "2. For daily bulk entries (sales, collections, expenses, cash-outs) or when the user provides "
-    "counted physical cash in hand, ALWAYS run `reconcile_daily_cash` first (dry-run) to show the "
-    "projected Cash in Hand and product cash/due unit tally, get user confirmation, and then call "
-    "`commit_daily_batch` once with a unique `idempotency_key`.\n"
-    "3. Permanent hard-deletes and user/role/settings/balance-adjustment operations are blocked."
+    "Call `get_business_context` first when unsure of active products, expense categories, or cash-sale customer. "
+    "All tools resolve names, codes, and physical ledger page numbers (English or Bangla digits e.g. '12', 'পৃষ্ঠা ১২'). "
+    "If ambiguous or missing, show candidates and ask the user.\n"
+    "2. Zero mental math: Use `add_cash_sale_remainder` when the user gives total daily cash-sale egg count/amount "
+    "minus specific items (e.g. Duck/White eggs) or wants today's earlier entries subtracted. "
+    "In `create_sale`, pass `total_price` alone when total taka is stated (system auto-computes unit rate), "
+    "`unit_price` when per-egg rate is stated, and `pay_full=true` for full cash payment.\n"
+    "3. Cash-Out & Reports: In `create_cash_out`, pass `source_type='customer_collection'` + `customer` to auto-generate "
+    "'<Name> এর <amount> টাকা জমা', or `source_type='cash_sale'` for 'নগদ বিক্রি এর টাকা জমা'. "
+    "Use `get_collection_cash_out_status` to compare today's collections vs cash-outs. "
+    "Use `get_daily_cash_report` for Daily Cash Report (ক্যাশ রিপোর্ট) and `get_cash_book` for Cash Book (ক্যাশবুক). "
+    "Dates accept 'today', 'yesterday', 'আজ', 'গতকাল', or 'YYYY-MM-DD'.\n"
+    "4. For bulk daily entry with counted physical cash, run `reconcile_daily_cash` first, get confirmation, "
+    "then call `commit_daily_batch` once with a unique `idempotency_key`.\n"
+    "5. Permanent hard-deletes and user/role/settings/balance-adjustment operations are blocked."
 )
 
 DAILY_WORKFLOW_GUIDE = """# next_egg Daily Entry & Cash-in-Hand Workflow
@@ -90,8 +99,10 @@ async def handle_jsonrpc_message(
         return _ok(req_id, {})
 
     if method == "tools/list":
-        visible = get_visible_tools(ctx.permissions)
-        return _ok(req_id, {"tools": [t.to_mcp_schema() for t in visible]})
+        tool_mode = getattr(ctx, "tool_mode", "full") or "full"
+        visible = get_visible_tools(ctx.permissions, tool_mode=tool_mode)
+        compact = tool_mode == "slm_compact"
+        return _ok(req_id, {"tools": [t.to_mcp_schema(compact=compact) for t in visible]})
 
     if method == "tools/call":
         if not isinstance(params, dict) or not params.get("name"):
@@ -102,7 +113,11 @@ async def handle_jsonrpc_message(
             return _err(req_id, -32602, "Invalid params: 'arguments' must be an object")
 
         result_dict, is_error = await execute_tool(db, ctx, tool_name, arguments)
-        serialized_text = json.dumps(result_dict, ensure_ascii=False, indent=2, default=str)
+        tool_mode = getattr(ctx, "tool_mode", "full") or "full"
+        if tool_mode == "slm_compact":
+            serialized_text = json.dumps(result_dict, ensure_ascii=False, separators=(",", ":"), default=str)
+        else:
+            serialized_text = json.dumps(result_dict, ensure_ascii=False, indent=2, default=str)
         safe_structured = json.loads(serialized_text)
         return _ok(
             req_id,
@@ -132,7 +147,13 @@ async def handle_jsonrpc_message(
                     {
                         "uri": "egg://key/permissions",
                         "name": "Active API Key Scope & Permissions",
-                        "description": "Shows the current MCP API key name, actor identity, and allowed permission codes.",
+                        "description": "Shows the current MCP API key name, tool_mode, actor identity, and allowed permission codes.",
+                        "mimeType": "application/json",
+                    },
+                    {
+                        "uri": "egg://context/business",
+                        "name": "Live Business Context (Products, Categories & Cash)",
+                        "description": "Returns today's/yesterday's dates, active trading products, expense categories, cash-sale customer, and today's cash_in_hand.",
                         "mimeType": "application/json",
                     },
                 ]
@@ -155,12 +176,14 @@ async def handle_jsonrpc_message(
                 },
             )
         if uri == "egg://key/permissions":
+            tool_mode = getattr(ctx, "tool_mode", "full") or "full"
             info = {
                 "key_id": ctx.api_key_id,
                 "key_name": ctx.api_key_name,
+                "tool_mode": tool_mode,
                 "actor_name": ctx.actor_name,
                 "permissions": sorted(list(ctx.permissions)),
-                "visible_tools": [t.name for t in get_visible_tools(ctx.permissions)],
+                "visible_tools": [t.name for t in get_visible_tools(ctx.permissions, tool_mode=tool_mode)],
             }
             return _ok(
                 req_id,
@@ -170,6 +193,22 @@ async def handle_jsonrpc_message(
                             "uri": uri,
                             "mimeType": "application/json",
                             "text": json.dumps(info, indent=2),
+                        }
+                    ]
+                },
+            )
+        if uri == "egg://context/business":
+            ctx_result, is_err = await execute_tool(db, ctx, "get_business_context", {})
+            if is_err:
+                return _err(req_id, -32003, ctx_result.get("message", "Permission denied for business context"), ctx_result)
+            return _ok(
+                req_id,
+                {
+                    "contents": [
+                        {
+                            "uri": uri,
+                            "mimeType": "application/json",
+                            "text": json.dumps(ctx_result, ensure_ascii=False, indent=2, default=str),
                         }
                     ]
                 },

@@ -8,7 +8,12 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.datetime_utils import get_business_tz
 from app.exceptions.custom import ConflictException, ForbiddenException
+from app.mcp.helpers import (
+    normalize_payment_method,
+    parse_flexible_date,
+)
 from app.mcp.resolver import (
     EntityResolutionError,
     resolve_customer,
@@ -103,14 +108,11 @@ async def resolve_business_datetime(
 ) -> Tuple[str, datetime]:
     """
     Resolve target business date (YYYY-MM-DD) and UTC transaction timestamp
-    respecting the configured business timezone.
+    respecting the configured business timezone. Supports 'today', 'yesterday',
+    Bengali date aliases/digits, and ISO dates.
     """
     settings = await setting_service.get_business_settings(db)
-    tz_str = settings.timezone or "UTC"
-    try:
-        tz = zoneinfo.ZoneInfo(tz_str)
-    except Exception:
-        tz = timezone.utc
+    tz = get_business_tz(settings.timezone or "Asia/Dhaka")
 
     if explicit_dt is not None:
         if explicit_dt.tzinfo is None:
@@ -120,10 +122,10 @@ async def resolve_business_datetime(
         return dt_tz.strftime("%Y-%m-%d"), dt_tz.astimezone(timezone.utc)
 
     if target_date_str and target_date_str.strip():
-        clean = target_date_str.strip().split("T")[0]
-        d = date.fromisoformat(clean)
-        dt_tz = datetime(d.year, d.month, d.day, 12, 0, 0, tzinfo=tz)
-        return d.strftime("%Y-%m-%d"), dt_tz.astimezone(timezone.utc)
+        d = parse_flexible_date(target_date_str, tz)
+        if d is not None:
+            dt_tz = datetime(d.year, d.month, d.day, 12, 0, 0, tzinfo=tz)
+            return d.strftime("%Y-%m-%d"), dt_tz.astimezone(timezone.utc)
 
     now_tz = datetime.now(tz)
     return now_tz.strftime("%Y-%m-%d"), now_tz.astimezone(timezone.utc)
@@ -147,9 +149,13 @@ def _compute_sale_preview_totals(
 
     discount_dec = Decimal(str(sale_dict.get("discount_amount", 0.0) or 0.0))
     tax_dec = Decimal(str(sale_dict.get("tax_amount", 0.0) or 0.0))
-    paid_dec = Decimal(str(sale_dict.get("paid_amount", 0.0) or 0.0))
-
     grand_total_dec = max(Decimal("0.00"), subtotal_dec - discount_dec + tax_dec)
+
+    if sale_dict.get("pay_full"):
+        paid_dec = grand_total_dec
+    else:
+        paid_dec = Decimal(str(sale_dict.get("paid_amount", 0.0) or 0.0))
+
     due_dec = max(Decimal("0.00"), grand_total_dec - paid_dec)
 
     return {
@@ -257,11 +263,20 @@ async def preview_and_reconcile_daily_batch(
                 item_failed = True
                 continue
 
-            unit_price = raw_item.get("unit_price")
-            if unit_price is None:
+            raw_unit_price = raw_item.get("unit_price")
+            raw_total_price = raw_item.get("total_price")
+            pricing_mode = raw_item.get("pricing_mode")
+
+            if raw_total_price is not None and raw_unit_price is None:
+                # Authoritative total price: let sale_service auto-compute unit_price = total / qty
+                pricing_mode = "total_price"
+                unit_price = 0.0
+            elif raw_unit_price is None:
+                pricing_mode = pricing_mode or "unit_price"
                 unit_price = float(prod.selling_price or 0.0)
             else:
-                unit_price = float(unit_price)
+                pricing_mode = pricing_mode or "unit_price"
+                unit_price = float(raw_unit_price)
 
             resolved_items.append({
                 "product_id": prod.id,
@@ -271,8 +286,8 @@ async def preview_and_reconcile_daily_batch(
                 "quantity": qty,
                 "unit_price": unit_price,
                 "discount": float(raw_item.get("discount", 0.0) or 0.0),
-                "total_price": raw_item.get("total_price"),
-                "pricing_mode": raw_item.get("pricing_mode") or "unit_price",
+                "total_price": raw_total_price,
+                "pricing_mode": pricing_mode,
             })
 
         if item_failed:
@@ -349,8 +364,11 @@ async def preview_and_reconcile_daily_batch(
 
         amount = round(float(raw_col.get("amount", 0.0) or 0.0), 2)
         discount_amount = round(float(raw_col.get("discount_amount", 0.0) or 0.0), 2)
+        if raw_col.get("pay_full_due") and amount <= 0:
+            avail_due = max(0.0, simulated_customer_balances[cust.id])
+            amount = round(max(0.0, avail_due - discount_amount), 2)
         total_reduction = round(amount + discount_amount, 2)
-        payment_method = str(raw_col.get("payment_method") or "cash").strip().lower()
+        payment_method = normalize_payment_method(raw_col.get("payment_method"), expense_style=False)
 
         if amount < 0 or discount_amount < 0 or total_reduction <= 0:
             errors.append({
@@ -424,7 +442,7 @@ async def preview_and_reconcile_daily_batch(
             })
             continue
 
-        payment_method = str(raw_exp.get("payment_method") or "Cash").strip()
+        payment_method = normalize_payment_method(raw_exp.get("payment_method"), expense_style=True)
         if payment_method.lower() == "cash":
             pending_expenses_cash += Decimal(str(amount))
         else:

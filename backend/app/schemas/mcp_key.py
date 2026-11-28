@@ -13,17 +13,35 @@ class McpPermissionMeta(BaseModel):
     description: str
 
 
+class McpToolModeMeta(BaseModel):
+    code: str
+    name: str
+    description: str
+
+
 class McpKeyPreset(BaseModel):
     code: str
     name: str
     description: str
+    default_tool_mode: str = "full"
     permissions: List[str]
+
+
+class McpCopyableUser(BaseModel):
+    id: str
+    full_name: str
+    username: str
+    role_name: str
+    role_code: str
+    assignable_permissions: List[str]
+    excluded_forbidden_permissions: List[str]
 
 
 class McpKeyMetaResponse(BaseModel):
     endpoint_path: str
     permissions: List[McpPermissionMeta]
     presets: List[McpKeyPreset]
+    tool_modes: List[McpToolModeMeta] = Field(default_factory=list)
     forbidden_permissions: List[str]
 
 
@@ -31,7 +49,9 @@ class McpKeyCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120, description="Human-readable label for this AI/Bot key")
     description: Optional[str] = Field(None, max_length=1000)
     preset_code: Optional[str] = Field(None, max_length=50)
-    permissions: Optional[List[str]] = Field(None, description="Explicit permission codes; falls back to preset_code if omitted")
+    tool_mode: Optional[str] = Field(None, max_length=30, description="'full' or 'slm_compact'")
+    copy_from_user_id: Optional[str] = Field(None, max_length=36, description="Copy safe assignable permissions from this active user")
+    permissions: Optional[List[str]] = Field(None, description="Explicit permission codes; falls back to preset_code or copy_from_user_id if omitted")
     expires_at: Optional[datetime] = None
 
 
@@ -39,6 +59,8 @@ class McpKeyUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=120)
     description: Optional[str] = Field(None, max_length=1000)
     preset_code: Optional[str] = Field(None, max_length=50)
+    tool_mode: Optional[str] = Field(None, max_length=30)
+    copy_from_user_id: Optional[str] = Field(None, max_length=36)
     permissions: Optional[List[str]] = None
     is_active: Optional[bool] = None
     expires_at: Optional[datetime] = None
@@ -54,6 +76,9 @@ class McpKeyResponse(BaseModel):
     key_prefix: str
     permissions: List[str]
     preset_code: Optional[str] = None
+    tool_mode: str = "full"
+    copied_from_user_id: Optional[str] = None
+    copied_from_user_name: Optional[str] = None
     is_active: bool
     is_expired: bool
     expires_at: Optional[datetime] = None

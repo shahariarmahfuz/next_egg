@@ -20,19 +20,24 @@ from app.exceptions.custom import (
     UnauthorizedException,
 )
 from app.mcp.permissions import (
+    ALLOWED_MCP_PERMISSION_CODES,
     FORBIDDEN_MCP_PERMISSION_CODES,
     MCP_KEY_PRESETS,
     MCP_PERMISSION_CATALOG,
     MCP_PRESET_MAP,
+    MCP_TOOL_MODES,
+    VALID_MCP_TOOL_MODES,
     validate_mcp_permissions,
 )
 from app.models.activity_log import ActivityLog
 from app.models.mcp_api_key import McpApiKey
+from app.models.permission import Permission
 from app.models.role import Role
 from app.models.user import User
 from app.repositories.role_repository import role_repository
 from app.schemas.mcp_key import (
     McpActivityItem,
+    McpCopyableUser,
     McpKeyCreate,
     McpKeyCreateResponse,
     McpKeyMetaResponse,
@@ -40,6 +45,7 @@ from app.schemas.mcp_key import (
     McpKeyResponse,
     McpKeyUpdate,
     McpPermissionMeta,
+    McpToolModeMeta,
 )
 from app.services.role_service import OWNER_ONLY_PERMISSION_CODES
 
@@ -75,7 +81,16 @@ def _parse_permissions(permissions_json: Optional[str]) -> List[str]:
     return []
 
 
-def _to_response(key: McpApiKey) -> McpKeyResponse:
+def _to_response(
+    key: McpApiKey,
+    copied_user_names: Optional[Dict[str, str]] = None,
+) -> McpKeyResponse:
+    copied_uid = getattr(key, "copied_from_user_id", None)
+    copied_uname = (
+        copied_user_names.get(copied_uid)
+        if (copied_user_names and copied_uid)
+        else None
+    )
     return McpKeyResponse(
         id=key.id,
         name=key.name,
@@ -83,6 +98,9 @@ def _to_response(key: McpApiKey) -> McpKeyResponse:
         key_prefix=key.key_prefix,
         permissions=_parse_permissions(key.permissions_json),
         preset_code=key.preset_code,
+        tool_mode=getattr(key, "tool_mode", None) or "full",
+        copied_from_user_id=copied_uid,
+        copied_from_user_name=copied_uname,
         is_active=key.is_active,
         is_expired=_is_expired(key.expires_at),
         expires_at=key.expires_at,
@@ -107,12 +125,131 @@ class McpKeyService:
             if is_owner or p["code"] not in OWNER_ONLY_PERMISSION_CODES
         ]
         presets = [McpKeyPreset(**p) for p in MCP_KEY_PRESETS]
+        tool_modes = [McpToolModeMeta(**m) for m in MCP_TOOL_MODES]
         return McpKeyMetaResponse(
             endpoint_path="/api/v1/mcp",
             permissions=perms,
             presets=presets,
+            tool_modes=tool_modes,
             forbidden_permissions=sorted(FORBIDDEN_MCP_PERMISSION_CODES),
         )
+
+    def _resolve_tool_mode(
+        self,
+        requested_mode: Optional[str],
+        preset_code: Optional[str],
+        *,
+        fallback: str = "full",
+    ) -> str:
+        if requested_mode is not None and requested_mode.strip():
+            mode = requested_mode.strip()
+            if mode not in VALID_MCP_TOOL_MODES:
+                raise BadRequestException(
+                    f"Unsupported tool_mode '{mode}'. Allowed values: {', '.join(sorted(VALID_MCP_TOOL_MODES))}."
+                )
+            return mode
+        if preset_code and preset_code in MCP_PRESET_MAP:
+            return str(MCP_PRESET_MAP[preset_code].get("default_tool_mode", fallback))
+        return fallback
+
+    def _extract_user_mcp_permissions(
+        self,
+        target_user: User,
+        *,
+        all_db_perm_codes: Set[str],
+        is_caller_owner: bool,
+    ) -> Tuple[List[str], List[str]]:
+        if not target_user.role:
+            return [], []
+        if target_user.role.code in ("owner", "super_admin"):
+            raw_codes = set(all_db_perm_codes) or (
+                ALLOWED_MCP_PERMISSION_CODES | FORBIDDEN_MCP_PERMISSION_CODES
+            )
+        else:
+            raw_codes = {p.code for p in (target_user.role.permissions or [])}
+
+        assignable = sorted(
+            c
+            for c in raw_codes
+            if c in ALLOWED_MCP_PERMISSION_CODES
+            and (is_caller_owner or c not in OWNER_ONLY_PERMISSION_CODES)
+        )
+        excluded = sorted(
+            c
+            for c in raw_codes
+            if c in FORBIDDEN_MCP_PERMISSION_CODES
+            or (not is_caller_owner and c in OWNER_ONLY_PERMISSION_CODES)
+        )
+        return assignable, excluded
+
+    async def list_copyable_users(
+        self, db: AsyncSession, current_user: User
+    ) -> List[McpCopyableUser]:
+        is_caller_owner = _is_owner(current_user)
+        all_perm_codes = set(
+            (await db.execute(select(Permission.code))).scalars().all()
+        )
+        users_q = (
+            select(User)
+            .options(selectinload(User.role).selectinload(Role.permissions))
+            .where(
+                User.is_service_account == False,
+                User.status == "active",
+            )
+            .order_by(User.full_name.asc())
+        )
+        users = (await db.execute(users_q)).scalars().all()
+
+        result: List[McpCopyableUser] = []
+        for u in users:
+            assignable, excluded = self._extract_user_mcp_permissions(
+                u,
+                all_db_perm_codes=all_perm_codes,
+                is_caller_owner=is_caller_owner,
+            )
+            result.append(
+                McpCopyableUser(
+                    id=u.id,
+                    full_name=u.full_name,
+                    username=u.username,
+                    role_name=u.role.name if u.role else "No Role",
+                    role_code=u.role.code if u.role else "",
+                    assignable_permissions=assignable,
+                    excluded_forbidden_permissions=excluded,
+                )
+            )
+        return result
+
+    async def _resolve_copy_user(
+        self, db: AsyncSession, user_id: str, current_user: User
+    ) -> Tuple[User, List[str]]:
+        clean_uid = user_id.strip()
+        target_user = (
+            await db.execute(
+                select(User)
+                .options(selectinload(User.role).selectinload(Role.permissions))
+                .where(
+                    User.id == clean_uid,
+                    User.is_service_account == False,
+                )
+            )
+        ).scalar_one_or_none()
+        if not target_user:
+            raise NotFoundException(f"User '{clean_uid}' not found or cannot be copied.")
+        if target_user.status != "active":
+            raise BadRequestException(
+                f"Cannot copy permissions from inactive user '{target_user.full_name}'."
+            )
+
+        all_perm_codes = set(
+            (await db.execute(select(Permission.code))).scalars().all()
+        )
+        assignable, _ = self._extract_user_mcp_permissions(
+            target_user,
+            all_db_perm_codes=all_perm_codes,
+            is_caller_owner=_is_owner(current_user),
+        )
+        return target_user, assignable
 
     def _resolve_requested_permissions(
         self,
@@ -124,7 +261,7 @@ class McpKeyService:
         raw_perms = permissions
 
         if resolved_preset:
-            if resolved_preset not in MCP_PRESET_MAP and resolved_preset != "custom":
+            if resolved_preset not in MCP_PRESET_MAP and resolved_preset not in ("custom", "user_copy"):
                 raise BadRequestException(f"Unknown preset_code '{resolved_preset}'.")
             if raw_perms is None and resolved_preset in MCP_PRESET_MAP:
                 raw_perms = list(MCP_PRESET_MAP[resolved_preset]["permissions"])
@@ -148,6 +285,21 @@ class McpKeyService:
 
         return validated, resolved_preset
 
+    async def _resolve_copied_user_names(
+        self, db: AsyncSession, keys: List[McpApiKey]
+    ) -> Dict[str, str]:
+        ids = {
+            k.copied_from_user_id
+            for k in keys
+            if getattr(k, "copied_from_user_id", None)
+        }
+        if not ids:
+            return {}
+        rows = (
+            await db.execute(select(User.id, User.full_name).where(User.id.in_(ids)))
+        ).all()
+        return {uid: fname for uid, fname in rows}
+
     async def _get_service_role(self, db: AsyncSession) -> Role:
         role = await role_repository.get_by_code(db, "employee")
         if role:
@@ -165,8 +317,9 @@ class McpKeyService:
             .options(selectinload(McpApiKey.service_user), selectinload(McpApiKey.created_by))
             .order_by(McpApiKey.created_at.desc())
         )
-        rows = (await db.execute(query)).scalars().all()
-        return [_to_response(k) for k in rows]
+        rows = list((await db.execute(query)).scalars().all())
+        names_map = await self._resolve_copied_user_names(db, rows)
+        return [_to_response(k, names_map) for k in rows]
 
     async def get_key(self, db: AsyncSession, key_id: str) -> McpApiKey:
         query = (
@@ -189,9 +342,35 @@ class McpKeyService:
         if not clean_name:
             raise BadRequestException("Key name is required.")
 
-        validated_perms, resolved_preset = self._resolve_requested_permissions(
-            data.permissions, data.preset_code, current_user
-        )
+        copied_user_id: Optional[str] = None
+        if data.copy_from_user_id and data.copy_from_user_id.strip():
+            target_user, assignable_perms = await self._resolve_copy_user(
+                db, data.copy_from_user_id, current_user
+            )
+            copied_user_id = target_user.id
+            if data.permissions is None:
+                if not assignable_perms:
+                    raise BadRequestException(
+                        f"User '{target_user.full_name}' has no assignable MCP permissions."
+                    )
+                validated_perms = validate_mcp_permissions(assignable_perms)
+                resolved_preset = (
+                    data.preset_code.strip()
+                    if (data.preset_code and data.preset_code.strip())
+                    else "user_copy"
+                )
+                if resolved_preset not in ("custom", "user_copy") and resolved_preset not in MCP_PRESET_MAP:
+                    raise BadRequestException(f"Unknown preset_code '{resolved_preset}'.")
+            else:
+                validated_perms, resolved_preset = self._resolve_requested_permissions(
+                    data.permissions, data.preset_code or "user_copy", current_user
+                )
+        else:
+            validated_perms, resolved_preset = self._resolve_requested_permissions(
+                data.permissions, data.preset_code, current_user
+            )
+
+        tool_mode = self._resolve_tool_mode(data.tool_mode, resolved_preset, fallback="full")
 
         expires_at = _ensure_utc(data.expires_at)
         if expires_at is not None and expires_at <= datetime.now(timezone.utc):
@@ -220,6 +399,8 @@ class McpKeyService:
             key_hash=key_hash,
             permissions_json=json.dumps(validated_perms),
             preset_code=resolved_preset,
+            tool_mode=tool_mode,
+            copied_from_user_id=copied_user_id,
             is_active=True,
             expires_at=expires_at,
             usage_count=0,
@@ -239,6 +420,8 @@ class McpKeyService:
                     "key_id": api_key.id,
                     "key_name": api_key.name,
                     "preset_code": resolved_preset,
+                    "tool_mode": tool_mode,
+                    "copied_from_user_id": copied_user_id,
                     "permissions_count": len(validated_perms),
                 }),
             )
@@ -246,7 +429,8 @@ class McpKeyService:
         await db.commit()
 
         fresh = await self.get_key(db, api_key.id)
-        return McpKeyCreateResponse(key=_to_response(fresh), raw_api_key=raw_key)
+        names_map = await self._resolve_copied_user_names(db, [fresh])
+        return McpKeyCreateResponse(key=_to_response(fresh, names_map), raw_api_key=raw_key)
 
     async def update_key(
         self, db: AsyncSession, current_user: User, key_id: str, data: McpKeyUpdate
@@ -268,7 +452,25 @@ class McpKeyService:
         if data.description is not None:
             key.description = data.description.strip() if data.description.strip() else None
 
-        if data.permissions is not None or data.preset_code is not None:
+        if data.copy_from_user_id is not None:
+            if not data.copy_from_user_id.strip():
+                key.copied_from_user_id = None
+            else:
+                target_user, assignable_perms = await self._resolve_copy_user(
+                    db, data.copy_from_user_id, current_user
+                )
+                key.copied_from_user_id = target_user.id
+                if data.permissions is None:
+                    if not assignable_perms:
+                        raise BadRequestException(
+                            f"User '{target_user.full_name}' has no assignable MCP permissions."
+                        )
+                    key.permissions_json = json.dumps(validate_mcp_permissions(assignable_perms))
+                    key.preset_code = data.preset_code.strip() if (data.preset_code and data.preset_code.strip()) else "user_copy"
+
+        if data.permissions is not None or (
+            data.preset_code is not None and not (data.copy_from_user_id and data.copy_from_user_id.strip())
+        ):
             existing_perms = _parse_permissions(key.permissions_json)
             validated_perms, resolved_preset = self._resolve_requested_permissions(
                 data.permissions if data.permissions is not None else existing_perms,
@@ -277,6 +479,13 @@ class McpKeyService:
             )
             key.permissions_json = json.dumps(validated_perms)
             key.preset_code = resolved_preset
+            if resolved_preset in MCP_PRESET_MAP and data.copy_from_user_id is None:
+                key.copied_from_user_id = None
+
+        if data.tool_mode is not None:
+            key.tool_mode = self._resolve_tool_mode(
+                data.tool_mode, key.preset_code, fallback=key.tool_mode or "full"
+            )
 
         if data.clear_expires_at:
             key.expires_at = None
@@ -303,13 +512,16 @@ class McpKeyService:
                     "key_id": key.id,
                     "key_name": key.name,
                     "is_active": key.is_active,
+                    "tool_mode": key.tool_mode,
+                    "copied_from_user_id": key.copied_from_user_id,
                     "permissions_count": len(_parse_permissions(key.permissions_json)),
                 }),
             )
         )
         await db.commit()
         fresh = await self.get_key(db, key.id)
-        return _to_response(fresh)
+        names_map = await self._resolve_copied_user_names(db, [fresh])
+        return _to_response(fresh, names_map)
 
     async def rotate_key(
         self, db: AsyncSession, current_user: User, key_id: str
@@ -337,7 +549,8 @@ class McpKeyService:
         )
         await db.commit()
         fresh = await self.get_key(db, key.id)
-        return McpKeyCreateResponse(key=_to_response(fresh), raw_api_key=raw_key)
+        names_map = await self._resolve_copied_user_names(db, [fresh])
+        return McpKeyCreateResponse(key=_to_response(fresh, names_map), raw_api_key=raw_key)
 
     async def revoke_key(
         self, db: AsyncSession, current_user: User, key_id: str
@@ -362,7 +575,8 @@ class McpKeyService:
         )
         await db.commit()
         fresh = await self.get_key(db, key.id)
-        return _to_response(fresh)
+        names_map = await self._resolve_copied_user_names(db, [fresh])
+        return _to_response(fresh, names_map)
 
     async def authenticate_key(
         self, db: AsyncSession, raw_key: str

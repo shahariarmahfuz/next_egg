@@ -9,6 +9,7 @@ from app.models.user import User
 from app.schemas.common import PaginatedResponse, ResponseModel
 from app.schemas.mcp_key import (
     McpActivityItem,
+    McpCopyableUser,
     McpKeyCreate,
     McpKeyCreateResponse,
     McpKeyMetaResponse,
@@ -24,12 +25,26 @@ router = APIRouter(prefix="/mcp-keys", tags=["MCP & API Keys"])
 async def get_mcp_keys_meta(
     current_user: User = Depends(RequirePermission("mcp_key.manage")),
 ):
-    """Return MCP endpoint path, assignable permission catalog, and presets."""
+    """Return MCP endpoint path, assignable permission catalog, tool modes, and presets."""
     meta = mcp_key_service.get_meta(current_user)
     return ResponseModel[McpKeyMetaResponse](
         success=True,
         message="MCP key metadata retrieved successfully",
         data=meta,
+    )
+
+
+@router.get("/copyable-users", response_model=ResponseModel[List[McpCopyableUser]])
+async def list_copyable_users(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(RequirePermission("mcp_key.manage")),
+):
+    """List active non-service users whose safe permissions can be copied into an MCP API key."""
+    users = await mcp_key_service.list_copyable_users(db, current_user)
+    return ResponseModel[List[McpCopyableUser]](
+        success=True,
+        message="Copyable users retrieved successfully",
+        data=users,
     )
 
 

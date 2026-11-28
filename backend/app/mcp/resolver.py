@@ -2,6 +2,11 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.mcp.helpers import (
+    normalize_bengali_digits,
+    normalize_bengali_text,
+    strip_bengali_diacritics_for_fuzzy,
+)
 from app.models.customer import Customer
 from app.models.expense import ExpenseCategory
 from app.models.farm import Farm
@@ -39,12 +44,41 @@ class EntityResolutionError(Exception):
         }
 
 
+_PAGE_PREFIXES = (
+    "page no.",
+    "page no",
+    "page#",
+    "page ",
+    "p.",
+    "pg.",
+    "pg ",
+    "#",
+    "পৃষ্ঠা নং.",
+    "পৃষ্ঠা নং:",
+    "পৃষ্ঠা নং",
+    "পৃষ্ঠা",
+    "পেজ নং.",
+    "পেজ নং:",
+    "পেজ নং",
+    "পেজ",
+    "পাতা নং.",
+    "পাতা নং:",
+    "পাতা নং",
+    "পাতা",
+    "পৃ.",
+    "পৃ:",
+    "নং.",
+    "নং:",
+    "নং",
+)
+
+
 def _strip_page_prefix(raw: str) -> Optional[str]:
-    s = raw.strip()
+    s = normalize_bengali_digits(normalize_bengali_text(raw))
     lower = s.lower()
-    for prefix in ("page no.", "page no", "page#", "page ", "p.", "pg.", "pg ", "#"):
+    for prefix in _PAGE_PREFIXES:
         if lower.startswith(prefix):
-            rest = s[len(prefix):].strip()
+            rest = s[len(prefix):].lstrip(" .:#-").strip()
             if rest:
                 return rest
     return None
@@ -108,7 +142,7 @@ def _farm_candidate(f: Farm) -> Dict[str, Any]:
 async def resolve_customer(
     db: AsyncSession, ref: str, *, require_active: bool = True
 ) -> Customer:
-    q = (ref or "").strip()
+    q = normalize_bengali_text(ref)
     if not q:
         raise EntityResolutionError(
             kind="invalid",
@@ -117,8 +151,10 @@ async def resolve_customer(
             message="Customer reference cannot be empty.",
         )
 
+    q_digits = normalize_bengali_digits(q)
+
     # 1. Exact UUID
-    by_id = (await db.execute(select(Customer).where(Customer.id == q))).scalar_one_or_none()
+    by_id = (await db.execute(select(Customer).where(Customer.id == q_digits))).scalar_one_or_none()
     if by_id:
         if require_active and by_id.status != "active":
             raise EntityResolutionError(
@@ -132,7 +168,7 @@ async def resolve_customer(
 
     # 2. Exact customer_code (case-insensitive)
     by_code = (
-        await db.execute(select(Customer).where(func.lower(Customer.customer_code) == q.lower()))
+        await db.execute(select(Customer).where(func.lower(Customer.customer_code) == q_digits.lower()))
     ).scalars().all()
     if len(by_code) == 1:
         c = by_code[0]
@@ -146,8 +182,8 @@ async def resolve_customer(
             )
         return c
 
-    # 3. Exact physical_page_number (e.g. "12" or "page 12")
-    page_token = _strip_page_prefix(q) or q
+    # 3. Exact physical_page_number (supports "12", "১২", "page 12", "পৃষ্ঠা ১২", "পেজ ১২")
+    page_token = _strip_page_prefix(q_digits) or q_digits
     page_matches = (
         await db.execute(
             select(Customer).where(
@@ -169,7 +205,14 @@ async def resolve_customer(
 
     # 4. Exact name (case-insensitive)
     exact_names = (
-        await db.execute(select(Customer).where(func.lower(func.trim(Customer.name)) == q.lower()))
+        await db.execute(
+            select(Customer).where(
+                or_(
+                    func.lower(func.trim(Customer.name)) == q.lower(),
+                    func.lower(func.trim(Customer.name)) == q_digits.lower(),
+                )
+            )
+        )
     ).scalars().all()
     active_exact = [c for c in exact_names if not require_active or c.status == "active"]
     if len(active_exact) == 1:
@@ -185,15 +228,17 @@ async def resolve_customer(
 
     # 5. Partial match across name, phone, code, physical_page_number
     pat = f"%{q}%"
+    pat_digits = f"%{q_digits}%"
     partial = (
         await db.execute(
             select(Customer)
             .where(
                 or_(
                     Customer.name.ilike(pat),
-                    Customer.phone.ilike(pat),
-                    Customer.customer_code.ilike(pat),
-                    Customer.physical_page_number.ilike(pat),
+                    Customer.name.ilike(pat_digits),
+                    Customer.phone.ilike(pat_digits),
+                    Customer.customer_code.ilike(pat_digits),
+                    Customer.physical_page_number.ilike(pat_digits),
                 )
             )
             .limit(15)
@@ -212,12 +257,117 @@ async def resolve_customer(
             candidates=[_customer_candidate(c) for c in active_partial[:10]],
         )
 
+    # 6. Secondary Bengali diacritic / NFC fuzzy fallback
+    q_fuzzy = strip_bengali_diacritics_for_fuzzy(q_digits)
+    if q_fuzzy:
+        all_custs = (await db.execute(select(Customer))).scalars().all()
+        pool = [c for c in all_custs if not require_active or c.status == "active"]
+        fuzzy_exact = [
+            c for c in pool if strip_bengali_diacritics_for_fuzzy(c.name) == q_fuzzy
+        ]
+        if len(fuzzy_exact) == 1:
+            return fuzzy_exact[0]
+        if len(fuzzy_exact) > 1:
+            raise EntityResolutionError(
+                kind="ambiguous",
+                entity_type="customer",
+                query=q,
+                message=f"Multiple customers match '{q}'. Please clarify.",
+                candidates=[_customer_candidate(c) for c in fuzzy_exact[:10]],
+            )
+
+        fuzzy_sub = [
+            c
+            for c in pool
+            if q_fuzzy in strip_bengali_diacritics_for_fuzzy(c.name)
+            or (
+                c.physical_page_number
+                and strip_bengali_diacritics_for_fuzzy(c.physical_page_number) == page_token.lower()
+            )
+        ]
+        if len(fuzzy_sub) == 1:
+            return fuzzy_sub[0]
+        if len(fuzzy_sub) > 1:
+            raise EntityResolutionError(
+                kind="ambiguous",
+                entity_type="customer",
+                query=q,
+                message=f"Multiple customers match '{q}'. Please clarify.",
+                candidates=[_customer_candidate(c) for c in fuzzy_sub[:10]],
+            )
+
     raise EntityResolutionError(
         kind="not_found",
         entity_type="customer",
         query=q,
         message=f"No active customer found matching '{q}'. Confirm the spelling/page number or create the customer explicitly if permitted.",
         candidates=[],
+    )
+
+
+async def resolve_cash_sale_customer(
+    db: AsyncSession, explicit_customer: Optional[str] = None
+) -> Customer:
+    """
+    Resolve the dedicated Cash Sale customer (e.g. 'নগদ বিক্রি').
+    If explicit_customer is provided, resolves it normally; otherwise searches standard
+    cash-sale customer names without auto-creating anything.
+    """
+    cleaned = normalize_bengali_text(explicit_customer)
+    if cleaned:
+        return await resolve_customer(db, cleaned, require_active=True)
+
+    all_active = (
+        await db.execute(select(Customer).where(Customer.status == "active"))
+    ).scalars().all()
+
+    default_aliases = [
+        "নগদ বিক্রি",
+        "নগদ বিক্রয়",
+        "নগদ বিক্রয়",
+        "cash sale",
+        "nagad bikri",
+        "walk-in cash",
+        "walk in cash",
+    ]
+    alias_fuzzy = [strip_bengali_diacritics_for_fuzzy(a) for a in default_aliases]
+
+    for target_f in alias_fuzzy:
+        exact = [
+            c for c in all_active if strip_bengali_diacritics_for_fuzzy(c.name) == target_f
+        ]
+        if len(exact) == 1:
+            return exact[0]
+        if len(exact) > 1:
+            raise EntityResolutionError(
+                kind="ambiguous",
+                entity_type="customer",
+                query="নগদ বিক্রি",
+                message="Multiple active cash-sale customers matched. Pass exact 'customer'.",
+                candidates=[_customer_candidate(c) for c in exact[:10]],
+            )
+
+    for target_f in alias_fuzzy:
+        partial = [
+            c for c in all_active if target_f in strip_bengali_diacritics_for_fuzzy(c.name)
+        ]
+        if len(partial) == 1:
+            return partial[0]
+        if len(partial) > 1:
+            raise EntityResolutionError(
+                kind="ambiguous",
+                entity_type="customer",
+                query="নগদ বিক্রি",
+                message="Multiple active cash-sale customers matched. Pass exact 'customer'.",
+                candidates=[_customer_candidate(c) for c in partial[:10]],
+            )
+
+    raise EntityResolutionError(
+        kind="not_found",
+        entity_type="customer",
+        query="নগদ বিক্রি",
+        message="Dedicated cash sale customer ('নগদ বিক্রি') was not found. Pass the exact customer name/code/page in 'customer'.",
+        candidates=[_customer_candidate(c) for c in all_active[:10]],
     )
 
 
@@ -228,7 +378,7 @@ async def resolve_product(
     require_active: bool = True,
     allow_farm: bool = False,
 ) -> Product:
-    q = (ref or "").strip()
+    q = normalize_bengali_text(ref)
     if not q:
         raise EntityResolutionError(
             kind="invalid",
@@ -236,6 +386,8 @@ async def resolve_product(
             query=ref,
             message="Product reference cannot be empty.",
         )
+
+    q_digits = normalize_bengali_digits(q)
 
     def _filter_candidates(rows: List[Product]) -> List[Product]:
         res = []
@@ -247,7 +399,7 @@ async def resolve_product(
             res.append(p)
         return res
 
-    by_id = (await db.execute(select(Product).where(Product.id == q))).scalar_one_or_none()
+    by_id = (await db.execute(select(Product).where(Product.id == q_digits))).scalar_one_or_none()
     if by_id:
         if require_active and by_id.status != "active":
             raise EntityResolutionError(
@@ -271,8 +423,8 @@ async def resolve_product(
         await db.execute(
             select(Product).where(
                 or_(
-                    func.lower(Product.product_code) == q.lower(),
-                    func.lower(func.coalesce(Product.barcode, "")) == q.lower(),
+                    func.lower(Product.product_code) == q_digits.lower(),
+                    func.lower(func.coalesce(Product.barcode, "")) == q_digits.lower(),
                 )
             )
         )
@@ -282,7 +434,14 @@ async def resolve_product(
         return filtered_code[0]
 
     exact_names = (
-        await db.execute(select(Product).where(func.lower(func.trim(Product.name)) == q.lower()))
+        await db.execute(
+            select(Product).where(
+                or_(
+                    func.lower(func.trim(Product.name)) == q.lower(),
+                    func.lower(func.trim(Product.name)) == q_digits.lower(),
+                )
+            )
+        )
     ).scalars().all()
     filtered_exact = _filter_candidates(list(exact_names))
     if len(filtered_exact) == 1:
@@ -297,14 +456,16 @@ async def resolve_product(
         )
 
     pat = f"%{q}%"
+    pat_digits = f"%{q_digits}%"
     partial = (
         await db.execute(
             select(Product)
             .where(
                 or_(
                     Product.name.ilike(pat),
-                    Product.product_code.ilike(pat),
-                    Product.barcode.ilike(pat),
+                    Product.name.ilike(pat_digits),
+                    Product.product_code.ilike(pat_digits),
+                    Product.barcode.ilike(pat_digits),
                 )
             )
             .limit(15)
@@ -322,19 +483,51 @@ async def resolve_product(
             candidates=[_product_candidate(p) for p in filtered_partial[:10]],
         )
 
+    # Secondary Bengali diacritic/NFC fuzzy fallback (e.g. 'হাসের ডিম' -> 'হাঁসের ডিম')
+    all_prods = _filter_candidates(list((await db.execute(select(Product))).scalars().all()))
+    q_fuzzy = strip_bengali_diacritics_for_fuzzy(q_digits)
+    if q_fuzzy:
+        fuzzy_exact = [
+            p for p in all_prods if strip_bengali_diacritics_for_fuzzy(p.name) == q_fuzzy
+        ]
+        if len(fuzzy_exact) == 1:
+            return fuzzy_exact[0]
+        if len(fuzzy_exact) > 1:
+            raise EntityResolutionError(
+                kind="ambiguous",
+                entity_type="product",
+                query=q,
+                message=f"Multiple products match '{q}'. Please clarify which product.",
+                candidates=[_product_candidate(p) for p in fuzzy_exact[:10]],
+            )
+
+        fuzzy_sub = [
+            p for p in all_prods if q_fuzzy in strip_bengali_diacritics_for_fuzzy(p.name)
+        ]
+        if len(fuzzy_sub) == 1:
+            return fuzzy_sub[0]
+        if len(fuzzy_sub) > 1:
+            raise EntityResolutionError(
+                kind="ambiguous",
+                entity_type="product",
+                query=q,
+                message=f"Multiple products match '{q}'. Please clarify which product.",
+                candidates=[_product_candidate(p) for p in fuzzy_sub[:10]],
+            )
+
     raise EntityResolutionError(
         kind="not_found",
         entity_type="product",
         query=q,
-        message=f"No matching product found for '{q}'.",
-        candidates=[],
+        message=f"No matching product found for '{q}'. Check 'candidates' for available products.",
+        candidates=[_product_candidate(p) for p in all_prods[:15]],
     )
 
 
 async def resolve_expense_category(
     db: AsyncSession, ref: str, *, require_active: bool = True
 ) -> ExpenseCategory:
-    q = (ref or "").strip()
+    q = normalize_bengali_text(ref)
     if not q:
         raise EntityResolutionError(
             kind="invalid",
@@ -384,19 +577,52 @@ async def resolve_expense_category(
             candidates=[_category_candidate(c) for c in active_partial[:10]],
         )
 
+    # Secondary Bengali diacritic/NFC fuzzy fallback (e.g. 'ট্রে ভাড়া' vs 'ট্রে ভাড়া')
+    all_cats_raw = (await db.execute(select(ExpenseCategory))).scalars().all()
+    all_cats = [c for c in all_cats_raw if not require_active or c.status == "active"]
+    q_fuzzy = strip_bengali_diacritics_for_fuzzy(q)
+    if q_fuzzy:
+        fuzzy_exact = [
+            c for c in all_cats if strip_bengali_diacritics_for_fuzzy(c.name) == q_fuzzy
+        ]
+        if len(fuzzy_exact) == 1:
+            return fuzzy_exact[0]
+        if len(fuzzy_exact) > 1:
+            raise EntityResolutionError(
+                kind="ambiguous",
+                entity_type="expense_category",
+                query=q,
+                message=f"Multiple expense categories match '{q}'. Please clarify.",
+                candidates=[_category_candidate(c) for c in fuzzy_exact[:10]],
+            )
+
+        fuzzy_sub = [
+            c for c in all_cats if q_fuzzy in strip_bengali_diacritics_for_fuzzy(c.name)
+        ]
+        if len(fuzzy_sub) == 1:
+            return fuzzy_sub[0]
+        if len(fuzzy_sub) > 1:
+            raise EntityResolutionError(
+                kind="ambiguous",
+                entity_type="expense_category",
+                query=q,
+                message=f"Multiple expense categories match '{q}'. Please clarify.",
+                candidates=[_category_candidate(c) for c in fuzzy_sub[:10]],
+            )
+
     raise EntityResolutionError(
         kind="not_found",
         entity_type="expense_category",
         query=q,
-        message=f"No active expense category found matching '{q}'.",
-        candidates=[],
+        message=f"No active expense category found matching '{q}'. Check 'candidates' for available categories.",
+        candidates=[_category_candidate(c) for c in all_cats[:25]],
     )
 
 
 async def resolve_supplier(
     db: AsyncSession, ref: str, *, require_active: bool = True
 ) -> Supplier:
-    q = (ref or "").strip()
+    q = normalize_bengali_text(ref)
     if not q:
         raise EntityResolutionError(
             kind="invalid",
@@ -405,7 +631,9 @@ async def resolve_supplier(
             message="Supplier reference cannot be empty.",
         )
 
-    by_id = (await db.execute(select(Supplier).where(Supplier.id == q))).scalar_one_or_none()
+    q_digits = normalize_bengali_digits(q)
+
+    by_id = (await db.execute(select(Supplier).where(Supplier.id == q_digits))).scalar_one_or_none()
     if by_id:
         if require_active and by_id.status != "active":
             raise EntityResolutionError(
@@ -418,7 +646,7 @@ async def resolve_supplier(
         return by_id
 
     by_code = (
-        await db.execute(select(Supplier).where(func.lower(Supplier.supplier_code) == q.lower()))
+        await db.execute(select(Supplier).where(func.lower(Supplier.supplier_code) == q_digits.lower()))
     ).scalars().all()
     if len(by_code) == 1:
         s = by_code[0]
@@ -448,6 +676,7 @@ async def resolve_supplier(
         )
 
     pat = f"%{q}%"
+    pat_digits = f"%{q_digits}%"
     partial = (
         await db.execute(
             select(Supplier)
@@ -455,8 +684,8 @@ async def resolve_supplier(
                 or_(
                     Supplier.name.ilike(pat),
                     Supplier.company_name.ilike(pat),
-                    Supplier.phone.ilike(pat),
-                    Supplier.supplier_code.ilike(pat),
+                    Supplier.phone.ilike(pat_digits),
+                    Supplier.supplier_code.ilike(pat_digits),
                 )
             )
             .limit(15)
@@ -486,7 +715,7 @@ async def resolve_supplier(
 async def resolve_farm(
     db: AsyncSession, ref: str, *, require_active: bool = True
 ) -> Farm:
-    q = (ref or "").strip()
+    q = normalize_bengali_text(ref)
     if not q:
         raise EntityResolutionError(
             kind="invalid",
@@ -495,7 +724,9 @@ async def resolve_farm(
             message="Farm reference cannot be empty.",
         )
 
-    by_id = (await db.execute(select(Farm).where(Farm.id == q))).scalar_one_or_none()
+    q_digits = normalize_bengali_digits(q)
+
+    by_id = (await db.execute(select(Farm).where(Farm.id == q_digits))).scalar_one_or_none()
     if by_id:
         if require_active and by_id.status != "active":
             raise EntityResolutionError(
@@ -508,7 +739,7 @@ async def resolve_farm(
         return by_id
 
     by_code = (
-        await db.execute(select(Farm).where(func.lower(Farm.code) == q.lower()))
+        await db.execute(select(Farm).where(func.lower(Farm.code) == q_digits.lower()))
     ).scalars().all()
     if len(by_code) == 1:
         return by_code[0]
@@ -521,9 +752,10 @@ async def resolve_farm(
         return active_exact[0]
 
     pat = f"%{q}%"
+    pat_digits = f"%{q_digits}%"
     partial = (
         await db.execute(
-            select(Farm).where(or_(Farm.name.ilike(pat), Farm.code.ilike(pat))).limit(15)
+            select(Farm).where(or_(Farm.name.ilike(pat), Farm.code.ilike(pat_digits))).limit(15)
         )
     ).scalars().all()
     active_partial = [f for f in partial if not require_active or f.status == "active"]

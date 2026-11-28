@@ -1,25 +1,32 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   AlertTriangle,
+  Bot,
   CheckSquare,
+  Copy,
   Loader2,
   Lock,
   Search,
   ShieldCheck,
   Sparkles,
   Square,
+  Users,
   X,
 } from "lucide-react";
 import { mcpKeyService } from "@/services/api";
 import {
+  McpCopyableUser,
   McpKeyCreateResponse,
   McpKeyItem,
   McpKeyMetaResponse,
+  McpKeyUpdatePayload,
   McpPermissionMeta,
+  McpToolMode,
+  McpToolModeMeta,
 } from "@/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -51,6 +58,21 @@ const CATEGORY_BADGE_CLASS: Record<string, string> = {
   delete: "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20",
 };
 
+const FALLBACK_TOOL_MODES: McpToolModeMeta[] = [
+  {
+    code: "slm_compact",
+    name: "Compact AI / Small Model Mode (SLM)",
+    description:
+      "Exposes focused daily business tools (~16 tools) with compact schemas and concise JSON responses for custom/local 4B AI models.",
+  },
+  {
+    code: "full",
+    name: "Full Enterprise MCP Mode",
+    description:
+      "Exposes all permitted tools (up to 77 tools) including bulk reconciliation, purchases, suppliers, returns, and farm operations.",
+  },
+];
+
 function computeExpiryIso(option: string): string | null {
   if (!option || option === "never" || option === "keep") return null;
   const daysMap: Record<string, number> = {
@@ -76,34 +98,56 @@ export function McpKeyFormModal({
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [expiryChoice, setExpiryChoice] = useState("never");
+  const [toolMode, setToolMode] = useState<McpToolMode>("full");
   const [selectedPerms, setSelectedPerms] = useState<string[]>([]);
   const [presetCode, setPresetCode] = useState<string | null>("daily_entry_add_only");
+  const [selectedCopyUserId, setSelectedCopyUserId] = useState("");
+  const [copiedFromUserId, setCopiedFromUserId] = useState<string | null>(null);
+  const [copiedUserInfo, setCopiedUserInfo] = useState<McpCopyableUser | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
+
+  const { data: copyableUsersRes, isLoading: isLoadingUsers } = useQuery({
+    queryKey: ["mcp-copyable-users"],
+    queryFn: () => mcpKeyService.getCopyableUsers(),
+    enabled: open,
+  });
+  const copyableUsers = useMemo(
+    () => copyableUsersRes?.data || [],
+    [copyableUsersRes]
+  );
 
   useEffect(() => {
     if (!open) return;
     setFormError(null);
     setSearchQuery("");
+    setCopiedUserInfo(null);
 
     if (editingKey) {
       setName(editingKey.name);
       setDescription(editingKey.description || "");
       setSelectedPerms(editingKey.permissions || []);
       setPresetCode(editingKey.preset_code || "custom");
+      setToolMode(editingKey.tool_mode || "full");
+      setCopiedFromUserId(editingKey.copied_from_user_id || null);
+      setSelectedCopyUserId(editingKey.copied_from_user_id || "");
       setExpiryChoice(editingKey.expires_at ? "keep" : "never");
     } else {
       setName("");
       setDescription("");
       setExpiryChoice("never");
+      setCopiedFromUserId(null);
+      setSelectedCopyUserId("");
       const defaultPreset =
         meta?.presets.find((p) => p.code === "daily_entry_add_only") || meta?.presets[0];
       if (defaultPreset) {
         setSelectedPerms(defaultPreset.permissions);
         setPresetCode(defaultPreset.code);
+        setToolMode(defaultPreset.default_tool_mode || "full");
       } else {
         setSelectedPerms([]);
         setPresetCode(null);
+        setToolMode("full");
       }
     }
   }, [open, editingKey, meta]);
@@ -150,14 +194,27 @@ export function McpKeyFormModal({
     });
   }, [selectedPerms, permByCode]);
 
-  const syncPresetMatch = (nextPerms: string[]) => {
+  const toolModesList = useMemo(
+    () => (meta?.tool_modes && meta.tool_modes.length > 0 ? meta.tool_modes : FALLBACK_TOOL_MODES),
+    [meta]
+  );
+
+  const syncPresetMatch = (nextPerms: string[], keepCopiedUser = false) => {
     const nextSet = new Set(nextPerms);
     const match = meta?.presets.find(
       (preset) =>
         preset.permissions.length === nextSet.size &&
         preset.permissions.every((c) => nextSet.has(c))
     );
-    setPresetCode(match ? match.code : "custom");
+    if (match) {
+      setPresetCode(match.code);
+      if (!keepCopiedUser) {
+        setCopiedFromUserId(null);
+        setCopiedUserInfo(null);
+      }
+    } else {
+      setPresetCode(keepCopiedUser && copiedFromUserId ? "user_copy" : "custom");
+    }
   };
 
   const applyPreset = (code: string) => {
@@ -165,7 +222,30 @@ export function McpKeyFormModal({
     if (!found) return;
     setSelectedPerms([...found.permissions]);
     setPresetCode(found.code);
+    if (found.default_tool_mode) {
+      setToolMode(found.default_tool_mode);
+    }
+    setCopiedFromUserId(null);
+    setCopiedUserInfo(null);
     setFormError(null);
+  };
+
+  const applyCopyFromUser = () => {
+    const found = copyableUsers.find((u) => u.id === selectedCopyUserId);
+    if (!found) {
+      setFormError("Please select an active user to copy permissions from.");
+      return;
+    }
+    if (found.assignable_permissions.length === 0) {
+      setFormError(`User "${found.full_name}" has no assignable MCP permissions.`);
+      return;
+    }
+    setSelectedPerms([...found.assignable_permissions]);
+    setPresetCode("user_copy");
+    setCopiedFromUserId(found.id);
+    setCopiedUserInfo(found);
+    setFormError(null);
+    toast.success(`Copied ${found.assignable_permissions.length} permissions from ${found.full_name}`);
   };
 
   const togglePermission = (code: string) => {
@@ -174,7 +254,7 @@ export function McpKeyFormModal({
       ? selectedPerms.filter((c) => c !== code)
       : [...selectedPerms, code];
     setSelectedPerms(next);
-    syncPresetMatch(next);
+    syncPresetMatch(next, Boolean(copiedFromUserId));
   };
 
   const setModuleQuick = (perms: McpPermissionMeta[], mode: "view_create" | "all" | "clear") => {
@@ -191,7 +271,7 @@ export function McpKeyFormModal({
     }
     const next = [...others, ...additions];
     setSelectedPerms(next);
-    syncPresetMatch(next);
+    syncPresetMatch(next, Boolean(copiedFromUserId));
   };
 
   const createMutation = useMutation({
@@ -200,6 +280,8 @@ export function McpKeyFormModal({
         name: name.trim(),
         description: description.trim() || null,
         preset_code: presetCode,
+        tool_mode: toolMode,
+        copy_from_user_id: copiedFromUserId || null,
         permissions: selectedPerms,
         expires_at: computeExpiryIso(expiryChoice),
       }),
@@ -218,10 +300,12 @@ export function McpKeyFormModal({
   const updateMutation = useMutation({
     mutationFn: () => {
       if (!editingKey) throw new Error("No key selected");
-      const payload: Record<string, any> = {
+      const payload: McpKeyUpdatePayload = {
         name: name.trim(),
         description: description.trim() || null,
         preset_code: presetCode,
+        tool_mode: toolMode,
+        copy_from_user_id: copiedFromUserId !== null ? copiedFromUserId : editingKey.copied_from_user_id ? "" : null,
         permissions: selectedPerms,
       };
       if (expiryChoice === "never") {
@@ -246,7 +330,7 @@ export function McpKeyFormModal({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      setFormError("Please enter a name for this key (e.g. Daily Entry Antigravity).");
+      setFormError("Please enter a name for this key (e.g. Daily Egg AI Assistant).");
       return;
     }
     if (selectedPerms.length === 0) {
@@ -269,10 +353,10 @@ export function McpKeyFormModal({
         <DialogHeader className="px-6 pt-6 pb-4 border-b border-border/60">
           <DialogTitle className="flex items-center gap-2 text-lg">
             <ShieldCheck className="h-5 w-5 text-violet-500" />
-            {isEdit ? `Configure Key: ${editingKey?.name}` : "Create Scoped MCP & API Key"}
+            {isEdit ? `Configure AI Key: ${editingKey?.name}` : "Create Scoped AI / MCP Key"}
           </DialogTitle>
           <DialogDescription>
-            This key creates a hidden bot actor (<code className="text-xs font-mono">MCP: {name.trim() || "Key Name"}</code>) and only exposes permitted tools to AI agents.
+            This key creates a hidden AI service actor (<code className="text-xs font-mono">MCP: {name.trim() || "Key Name"}</code>) and only exposes permitted tools to AI models.
           </DialogDescription>
         </DialogHeader>
 
@@ -291,7 +375,7 @@ export function McpKeyFormModal({
                 id="mcp-key-name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Antigravity Daily Entry"
+                placeholder="e.g. Daily Egg AI Assistant"
                 maxLength={120}
               />
             </div>
@@ -323,10 +407,52 @@ export function McpKeyFormModal({
               id="mcp-key-desc"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="What workflow or AI client uses this key?"
+              placeholder="Which AI model or operator workflow uses this key?"
               rows={2}
               maxLength={500}
             />
+          </div>
+
+          {/* AI Agent Tool Mode */}
+          <div className="space-y-2">
+            <Label className="flex items-center gap-1.5">
+              <Bot className="h-3.5 w-3.5 text-violet-500" />
+              AI Agent Tool Mode
+            </Label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {toolModesList.map((m) => {
+                const active = toolMode === m.code;
+                return (
+                  <button
+                    key={m.code}
+                    type="button"
+                    onClick={() => setToolMode(m.code)}
+                    className={`text-left rounded-xl border p-3 transition-all ${
+                      active
+                        ? "border-violet-500 bg-violet-500/10 ring-1 ring-violet-500/30"
+                        : "border-border/60 hover:border-violet-500/40 bg-card/60"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-foreground">{m.name}</span>
+                      <Badge
+                        variant="outline"
+                        className={`text-[10px] px-1.5 py-0 ${
+                          m.code === "slm_compact"
+                            ? "border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+                            : ""
+                        }`}
+                      >
+                        {m.code === "slm_compact" ? "SLM" : "FULL"}
+                      </Badge>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground mt-1 leading-relaxed">
+                      {m.description}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* 1-Click Presets */}
@@ -340,7 +466,7 @@ export function McpKeyFormModal({
                 {selectedPerms.length} permission{selectedPerms.length === 1 ? "" : "s"} selected
               </span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {(meta?.presets || []).map((preset) => {
                 const active = presetCode === preset.code;
                 return (
@@ -369,6 +495,77 @@ export function McpKeyFormModal({
             </div>
           </div>
 
+          {/* Copy Permissions From Existing User */}
+          <div className="rounded-xl border border-border/70 bg-card/60 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label className="flex items-center gap-1.5 text-xs font-semibold">
+                <Users className="h-3.5 w-3.5 text-sky-500" />
+                Or Copy Permissions from an Existing User
+              </Label>
+              {copiedFromUserId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCopiedFromUserId(null);
+                    setCopiedUserInfo(null);
+                    setPresetCode("custom");
+                  }}
+                  className="text-[11px] text-muted-foreground hover:text-foreground underline"
+                >
+                  Clear user link
+                </button>
+              )}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              Pick an Employee, Manager, or Admin to mirror their safe operational permissions for AI (forbidden admin/settings/balance-adjust permissions are automatically stripped). You can still edit any checkbox below afterwards.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <select
+                value={selectedCopyUserId}
+                onChange={(e) => setSelectedCopyUserId(e.target.value)}
+                disabled={isLoadingUsers}
+                className="flex h-9 flex-1 rounded-md border border-input bg-background px-3 py-1.5 text-xs ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+              >
+                <option value="">
+                  {isLoadingUsers ? "Loading users..." : "Select a user to copy permissions from..."}
+                </option>
+                {copyableUsers.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.full_name} (@{u.username}) — {u.role_name} ({u.assignable_permissions.length} assignable perms)
+                  </option>
+                ))}
+              </select>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={applyCopyFromUser}
+                disabled={!selectedCopyUserId || isLoadingUsers}
+                className="gap-1.5 shrink-0"
+              >
+                <Copy className="h-3.5 w-3.5" />
+                Copy User Permissions
+              </Button>
+            </div>
+
+            {copiedUserInfo && (
+              <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-700 dark:text-sky-300 space-y-1">
+                <div>
+                  Copied <strong>{copiedUserInfo.assignable_permissions.length}</strong> assignable permissions from{" "}
+                  <strong>{copiedUserInfo.full_name}</strong> ({copiedUserInfo.role_name}).
+                </div>
+                {copiedUserInfo.excluded_forbidden_permissions.length > 0 && (
+                  <div className="text-amber-700 dark:text-amber-300">
+                    Automatically excluded {copiedUserInfo.excluded_forbidden_permissions.length} restricted/forbidden permissions:{" "}
+                    <code className="font-mono text-[10px]">
+                      {copiedUserInfo.excluded_forbidden_permissions.join(", ")}
+                    </code>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Security Warnings */}
           <div className="rounded-xl border border-border/70 bg-muted/40 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-muted-foreground">
             <Lock className="h-4 w-4 text-emerald-500 shrink-0 mt-0.5" />
@@ -389,7 +586,7 @@ export function McpKeyFormModal({
           {/* Permission Matrix */}
           <div className="space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <Label>Fine-Grained Permissions</Label>
+              <Label>Fine-Grained Manual Permissions</Label>
               <div className="relative w-full sm:w-64">
                 <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
                 <Input

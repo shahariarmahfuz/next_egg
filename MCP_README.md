@@ -13,9 +13,9 @@ A complete, self-contained reference for the **Native Remote Streamable HTTP MCP
 3. [Client Setup (Antigravity, Codex CLI, Claude, Cursor & cURL)](#3-client-setup-antigravity-codex-cli-claude-cursor--curl)
 4. [Daily Entry & Cash-in-Hand Reconciliation Playbook](#4-daily-entry--cash-in-hand-reconciliation-playbook)
 5. [Copy-Paste Daily AI Prompts (Banglish / Bengali & English)](#5-copy-paste-daily-ai-prompts-banglish--bengali--english)
-6. [Smart Entity Resolver (UUID, Code & Physical Ledger Page `#`)](#6-smart-entity-resolver-uuid-code--physical-ledger-page-)
-7. [Security Model, Presets, Dynamic Filtering & Guardrails](#7-security-model-presets-dynamic-filtering--guardrails)
-8. [Complete MCP Tool Reference (72 Tools)](#8-complete-mcp-tool-reference-72-tools)
+6. [Smart Entity Resolver (UUID, Code, Physical Ledger Page `#` & Bengali Normalization)](#6-smart-entity-resolver-uuid-code-physical-ledger-page--bengali-normalization)
+7. [Security Model, AI Modes, Presets, Copy-from-User & Guardrails](#7-security-model-ai-modes-presets-copy-from-user--guardrails)
+8. [Complete MCP Tool Reference (77 Full Tools / 16 Compact SLM Tools)](#8-complete-mcp-tool-reference-77-full-tools--16-compact-slm-tools)
 9. [Dual-Scope REST API Guide](#9-dual-scope-rest-api-guide)
 10. [Database Schema, Migrations, Deployment & Complete File Map](#10-database-schema-migrations-deployment--complete-file-map)
 11. [Troubleshooting FAQ & Developer Extension Recipe](#11-troubleshooting-faq--developer-extension-recipe)
@@ -63,8 +63,9 @@ Instead of running a separate MCP bridge process or automating clicks in a brows
 - **Negotiated MCP Protocol Versions:** `2025-06-18`, `2025-03-26` (default), `2024-11-05`.
 - **Supported JSON-RPC Methods:** `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`.
 - **Built-in MCP Resources:**
-  - `egg://guide/daily-workflow` (`text/markdown`) — step-by-step workflow instructions embedded in the server.
-  - `egg://key/permissions` (`application/json`) — current key ID, name, actor name (`MCP: <Key Name>`), active permission codes, and currently visible tool names.
+  - `egg://guide/daily-workflow` (`text/markdown`) — step-by-step workflow instructions embedded in the server (covering Bengali/Banglish cash sales, total-price auto-rate, cash-outs, expenses, and zero-mental-math rules).
+  - `egg://context/business` (`application/json`) — live business snapshot (active products, active expense categories, today/yesterday dates in business timezone, cash-sale customer, customer count).
+  - `egg://key/permissions` (`application/json`) — current key ID, name, actor name (`MCP: <Key Name>`), effective `tool_mode` (`slm_compact` or `full`), active permission codes, and currently visible tool names.
 - **Built-in MCP Prompts:**
   - `daily_entry_and_reconcile` (args: `raw_notes`, optional `physical_cash_in_hand`, optional `target_date`)
   - `end_of_day_cash_check` (args: optional `target_date`)
@@ -82,11 +83,17 @@ Instead of running a separate MCP bridge process or automating clicks in a brows
 ### Key Lifecycle in `/mcp-keys`
 1. **Create Key (`POST /api/v1/mcp-keys`):**
    - Enter `name` (1–120 chars), optional `description`, optional `expires_at` timestamp.
-   - Pick a quick **Preset** (`daily_entry_add_only`, `full_ops_add_only`, `read_only`) OR check/uncheck individual permissions across module cards (filterable in the modal).
+   - Choose an **AI Agent Tool Mode** (`tool_mode`):
+     - **`slm_compact`** (*Compact AI / Small Model Mode*): exposes up to **16** focused daily tools with stripped/compact JSON schemas and single-line JSON responses — built for custom/local 4B models (e.g., Nemotron, Qwen).
+     - **`full`** (*Full Enterprise MCP Mode*, default): exposes up to **77** permitted tools including bulk reconciliation, purchases, suppliers, returns, and farm operations.
+   - Choose permissions via any of **3 ways**:
+     1. Pick a quick **Preset** (`daily_entry_add_only`, `slm_daily_agent`, `full_ops_add_only`, `read_only`), OR
+     2. **Copy Permissions from an Existing User** (`copy_from_user_id` via `GET /api/v1/mcp-keys/copyable-users`) — mirrors an active user's safe operational permissions while automatically stripping the 19 forbidden codes (and Owner-only codes for non-Owner creators), OR
+     3. Check/uncheck individual permissions manually across module cards (including refining after picking a preset or copying a user).
    - Generates `egg_mcp_<random_secret>` (`raw_api_key`). **This raw secret is returned once only** — the database stores only `key_prefix` (for display) and `SHA-256(raw_api_key)` (`key_hash`).
 2. **Edit Key (`PUT /api/v1/mcp-keys/{key_id}`):**
-   - Update `name`, `description`, `preset_code`, `permissions`, `is_active`, `expires_at`, or `clear_expires_at: true`.
-   - Changing permissions takes effect immediately on the agent's next `tools/list` / `tools/call`.
+   - Update `name`, `description`, `tool_mode`, `copy_from_user_id`, `preset_code`, `permissions`, `is_active`, `expires_at`, or `clear_expires_at: true`.
+   - Changing permissions or `tool_mode` takes effect immediately on the agent's next `tools/list` / `tools/call`.
 3. **Instant Disable / Enable:** Toggle `is_active` anytime without losing audit history or changing the secret.
 4. **Rotate Secret (`POST /api/v1/mcp-keys/{key_id}/rotate`):**
    - Generates a brand-new `egg_mcp_...` secret for the same key & permissions and immediately invalidates the old secret (revoked keys cannot be rotated).
@@ -99,10 +106,11 @@ Instead of running a separate MCP bridge process or automating clicks in a brows
 ### Management API Endpoints Reference
 | Method & Path | Permission | Purpose |
 | :--- | :--- | :--- |
-| `GET /api/v1/mcp-keys/meta` | `mcp_key.manage` | Returns `endpoint_path` (`/api/v1/mcp`), 76-item catalog, 3 presets, and 19 forbidden codes |
+| `GET /api/v1/mcp-keys/meta` | `mcp_key.manage` | Returns `endpoint_path` (`/api/v1/mcp`), 76-item catalog, 4 presets (with `default_tool_mode`), 2 `tool_modes` (`slm_compact`, `full`), and 19 forbidden codes |
+| `GET /api/v1/mcp-keys/copyable-users` | `mcp_key.manage` | Lists active non-service users with `assignable_permissions` and auto-excluded `excluded_forbidden_permissions` |
 | `GET /api/v1/mcp-keys` | `mcp_key.manage` | List all active, disabled, expired, and revoked keys |
-| `POST /api/v1/mcp-keys` | `mcp_key.manage` | Create key + hidden `MCP: <name>` service user; returns `raw_api_key` once |
-| `PUT /api/v1/mcp-keys/{key_id}` | `mcp_key.manage` | Update metadata, scope, `is_active`, or expiry |
+| `POST /api/v1/mcp-keys` | `mcp_key.manage` | Create key + hidden `MCP: <name>` service user; accepts `tool_mode` and `copy_from_user_id`; returns `raw_api_key` once |
+| `PUT /api/v1/mcp-keys/{key_id}` | `mcp_key.manage` | Update metadata, `tool_mode`, `copy_from_user_id`, scope, `is_active`, or expiry |
 | `POST /api/v1/mcp-keys/{key_id}/rotate` | `mcp_key.manage` | Rotate secret and return new `raw_api_key` once |
 | `DELETE /api/v1/mcp-keys/{key_id}` | `mcp_key.manage` | Permanently revoke key and deactivate its service actor |
 | `GET /api/v1/mcp-keys/activity` | `mcp_key.manage` | Paginated MCP audit logs (`page`, `size`, `key_id`, `tool_name`, `status_filter`) |
@@ -152,7 +160,21 @@ http_headers = { Authorization = "Bearer egg_mcp_<YOUR_SECRET_KEY>" }
 }
 ```
 
-### Option D: cURL Quick Diagnostics (Test Connection in 10 Seconds)
+### Option D: Custom / Local 4B AI Models (Compact SLM Mode — Nemotron / Qwen)
+
+For custom or local 4B AI models, create an API key using the **`slm_daily_agent`** preset (which sets `tool_mode = "slm_compact"`), OR append `?profile=slm` / header `X-MCP-Profile: slm_compact` on any key:
+
+```text
+Endpoint: https://your-domain.com/api/v1/mcp?profile=slm
+Header:   Authorization: Bearer egg_mcp_<YOUR_SECRET_KEY>
+```
+
+When running in `slm_compact`:
+- `tools/list` exposes at most **16 focused daily tools** instead of 77, reducing schema tokens by ~80% (`"title"` metadata and nested `$defs` wrappers are compacted).
+- `tools/call` serializes single-line compact JSON (`separators=(",", ":")`) for faster local/CPU inference.
+- Always bootstrap a session by calling `get_business_context` (or reading resource `egg://context/business`) so the model sees live product names, expense categories, `cash_sale_customer`, and today's/yesterday's dates.
+
+### Option E: cURL Quick Diagnostics (Test Connection in 10 Seconds)
 
 ```bash
 # 1. Handshake (initialize)
@@ -352,48 +374,74 @@ Once the user confirms the dry-run summary, the agent calls `commit_daily_batch`
 ### Prompt 3: দিনের শেষ Stock & Cash Audit
 > `get_cash_book`, `get_daily_cash_report`, `get_daily_stock_report` এবং `get_cash_out_report` চেক করে আজকের ওপেনিং, ক্যাশ বিক্রি, কালেকশন, খরচ, ক্যাশ আউট, ক্লোজিং ক্যাশ ও ডিমের অবশিষ্ট স্টক সংক্ষেপে দাও।
 
+### Prompt 4: নগদ বিক্রি (পূর্বের এন্ট্রি বাদ দিয়ে অবশিষ্ট লাল ডিম হিসাব — Zero Mental Math)
+> আজকে সারাদিনে নগদ বিক্রি ৬৮২৭ টি ডিম করেছি — এর মধ্যে ৭৬ টি হাঁসের ডিম ৯৮৭ টাকা, সাদা ডিম ৬৯৮ টি ৬৯২৬ টাকা আর বাকিগুলো লাল ডিম (মোট বিক্রি বা লাল ডিমের দর অনুযায়ী)। আজকে নগদ বিক্রিতে আগে যেগুলা এন্ট্রি করা আছে ওগুলা বাদ দিয়ে `add_cash_sale_remainder` দিয়ে বাকি ডিম নগদে এন্ট্রি করে দাও।
+
+### Prompt 5: কাস্টমার বিক্রি / কালেকশন / ক্যাশ আউট ও কালেকশন অডিট
+> - আসলাম আজকে ৫০০ টি লাল ডিম নিয়েছে ৫০০০ টাকা টোটাল (`create_sale`, `total_price: 5000`)।
+> - আসলাম থেকে গতকাল ৫০০০ টাকা পেয়েছিলাম (`create_collection`, `date: "গতকাল"`)।
+> - আকরামের ৫০০০ টাকা আজকে যেটা দিয়েছে ওটা ক্যাশ আউট করে দাও (`create_cash_out`, `source_type: "customer_collection"`, `customer: "আকরাম"`)।
+> - আজকে যাদের কালেকশন এসেছে তাদের কার কার ক্যাশ আউট হয়েছে আর কার কার হয়নি `get_collection_cash_out_status` দিয়ে দেখাও।
+> - আজকের সারাদিনের সামারি দাও (`get_daily_summary`)।
+
 ---
 
 ## 6. Smart Entity Resolver (`backend/app/mcp/resolver.py`)
 
-MCP tools never force an AI agent to guess database UUIDs, and **never silently auto-create missing entities** (to prevent typo duplicates like `"Rahim"` vs `"Raheem"`).
+MCP tools never force an AI agent to guess database UUIDs, and **never silently auto-create missing entities** (to prevent typo duplicates like `"Rahim"` vs `"Raheem"`). Helpers in `backend/app/mcp/helpers.py` also normalize Bengali digits (`০–৯` -> `0-9`), dates (`"today"`, `"yesterday"`, `"আজ"`, `"গতকাল"`, Bengali numerals), and Bangla payment methods (`"নগদ"` -> `"cash"`, `"বিকাশ"` -> `"bkash"`, etc.).
 
 ### Customer Lookup Order (`resolve_customer`)
 1. **Exact UUID (`Customer.id`)**
 2. **Exact Customer Code (`Customer.customer_code`)** — case-insensitive
-3. **Exact Physical Ledger Page Number (`Customer.physical_page_number`)** — automatically strips common prefixes: `"page no."`, `"page no"`, `"page#"`, `"page "`, `"p."`, `"pg."`, `"pg "`, `"#"` (so `"page 12"`, `"p. 12"`, `"#12"`, `"12"` all match `"12"`)
-4. **Exact Name (`Customer.name`)** — trimmed, case-insensitive
-5. **Partial Match (`ILIKE`)** across `name`, `phone`, `customer_code`, `physical_page_number` (up to 15 rows checked)
+3. **Exact Physical Ledger Page Number (`Customer.physical_page_number`)** — normalizes Bengali digits (`০–৯`) and automatically strips English & Bengali prefixes: `"page no."`, `"page no"`, `"page#"`, `"page "`, `"p."`, `"pg."`, `"pg "`, `"#"`, `"পৃষ্ঠা নং"`, `"পৃষ্ঠা"`, `"পেজ নং"`, `"পেজ"` (so `"page 12"`, `"পৃষ্ঠা ১২"`, `"পেজ ১২"`, `"#১২"`, `"12"` all match `"12"`)
+4. **Exact Name (`Customer.name`)** — Unicode NFC-normalized, trimmed, case-insensitive
+5. **Partial Match (`ILIKE`)** across `name`, `phone`, `customer_code`, `physical_page_number` (up to 15 rows checked) + diacritic/chandrabindu fuzzy fallback
+- **`resolve_cash_sale_customer`**: resolves `"নগদ বিক্রি"` / `"ক্যাশ বিক্রি"` / `"cash sale"` / `"walk-in"` (or uses an explicitly supplied customer reference).
 
 ### Other Resolvers
-- **`resolve_product`:** Matches `id` -> `product_code` or `barcode` -> exact `name` -> partial `ILIKE` on `name`/`product_code`/`barcode`. Excludes `product_type == "FARM"` unless `allow_farm=True` (prevents Farm entities from being sold as trading products).
-- **`resolve_expense_category`:** Calls `expense_service.ensure_default_categories(db)` first, then matches `id` -> exact `name` -> partial `ILIKE` on `name`.
+- **`resolve_product`:** Matches `id` -> `product_code` or `barcode` -> exact NFC `name` -> partial `ILIKE` on `name`/`product_code`/`barcode` -> Unicode NFC + chandrabindu/diacritic fuzzy fallback (so `"হাসের ডিম"` matches `"হাঁসের ডিম"`). Excludes `product_type == "FARM"` unless `allow_farm=True`. Returns candidate product names on `not_found`.
+- **`resolve_expense_category`:** Calls `expense_service.ensure_default_categories(db)` first, then matches `id` -> exact NFC `name` -> partial `ILIKE` on `name` -> chandrabindu/nukta fuzzy fallback (so `"ট্রে ভাড়া"` matches `"ট্রে ভাড়া"`). Returns active category `candidates` on `not_found`.
 - **`resolve_supplier`:** Matches `id` -> `supplier_code` -> exact `name` -> partial `ILIKE` on `name`/`company_name`/`phone`/`supplier_code`.
 - **`resolve_farm`:** Matches `id` -> `code` -> exact `name` -> partial `ILIKE` on `name`/`code`.
 
 ### Structured Error Kinds (`EntityResolutionError`)
 When resolution stops, tools return structured JSON (`isError: true`) with:
 - `"error_type": "ambiguous"` + `"candidates": [...]` — agent asks user which exact ID/code/page to pick
-- `"error_type": "not_found"` — agent asks user to clarify or explicitly calls `create_customer` / `create_product` / etc. if the key permits it
+- `"error_type": "not_found"` + optional self-healing `"candidates": [...]` — agent asks user to clarify or picks from suggested products/expense categories (or calls `create_customer` / `create_product` / etc. if permitted)
 - `"error_type": "inactive"` or `"error_type": "invalid"`
 
 ---
 
-## 7. Security Model, Presets, Guardrails & Service Actor Isolation
+## 7. Security Model, AI Modes, Presets, Copy-from-User & Guardrails
+
+### AI Agent Tool Modes (`MCP_TOOL_MODES`)
+| Tool Mode | Label | Visible Tools Scope | Serialization |
+| :--- | :--- | :--- | :--- |
+| `slm_compact` | **Compact AI / Small Model Mode (SLM)** | Up to **16** focused daily `slm_core` tools (filtered by key permissions) | Stripped JSON schemas (no `title`, inlined `$defs`) + single-line JSON output |
+| `full` | **Full Enterprise MCP Mode** *(default)* | All permitted tools (up to **77** tools across all modules) | Full Pydantic JSON schemas + pretty-printed JSON output |
+
+- Per-request override on `/api/v1/mcp`: pass `?profile=slm` (or `?mode=slm_compact`, header `X-MCP-Profile: slm_compact`) or `?profile=full` to switch profiles without creating a second key.
+- Key-level permissions are enforced strictly regardless of `tool_mode` (`slm_compact` never grants permissions the key does not hold).
 
 ### Permission Presets (`backend/app/mcp/permissions.py`)
 
-| Preset Code | Label | Count | Exact Scope Summary |
-| :--- | :--- | :---: | :--- |
-| `daily_entry_add_only` | **Daily Entry (Add-Only)** | `20` | `dashboard.view`, `customer.{view,create,due.view,physical_page.manage}`, `product.view`, `sales.{view,create}`, `collection.{view,create}`, `expense.{category.view,view,create}`, `accounts.cash_book.view`, `accounts.cash_out.create`, `cash_out.view`, `cash_report.view`, `stock_report.view`, `cash_out_report.view`, `reports.view` |
-| `full_ops_add_only` | **Full Operations (Add-Only)** | `47` | All `daily_entry_add_only` permissions + `product.create`, `supplier.{view,create}`, `purchase.{view,create}`, `supplier_payment.{view,create}`, `sale_return.{view,create}`, `product_return.{view,create}`, `expense.category.create`, `farm.{view,create,production.view,production.create,delivery.view,delivery.create,report}`, `dashboard.filtered.view`, and module report view permissions |
-| `read_only` | **Read-Only Analyst** | `31` | All `category == "view"` catalog permissions **except** `customer.ledger.summary.view` (which remains opt-in) |
+| Preset Code | Label | Perms | Default Mode | Visible Tools (SLM / Full) | Exact Scope Summary |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| `daily_entry_add_only` | **Daily Entry (Add-Only)** | `20` | `full` | `16 / 29` | `dashboard.view`, `customer.{view,create,due.view,physical_page.manage}`, `product.view`, `sales.{view,create}`, `collection.{view,create}`, `expense.{category.view,view,create}`, `accounts.cash_book.view`, `accounts.cash_out.create`, `cash_out.view`, `cash_report.view`, `stock_report.view`, `cash_out_report.view`, `reports.view` |
+| `slm_daily_agent` | **AI Daily Agent (Compact SLM)** | `20` | `slm_compact` | `16 / 29` | Same 20 safe add-only daily permissions as `daily_entry_add_only`, defaulted to `slm_compact` for custom/local 4B AI models (Nemotron / Qwen) |
+| `full_ops_add_only` | **Full Operations (Add-Only)** | `47` | `full` | `16 / 50` | All `daily_entry_add_only` permissions + `product.create`, `supplier.{view,create}`, `purchase.{view,create}`, `supplier_payment.{view,create}`, `sale_return.{view,create}`, `product_return.{view,create}`, `expense.category.create`, `farm.{view,create,production.view,production.create,delivery.view,delivery.create,report}`, `dashboard.filtered.view`, and module report view permissions |
+| `read_only` | **Read-Only Analyst** | `31` | `full` | `11 / 32` | All `category == "view"` catalog permissions **except** `customer.ledger.summary.view` (which remains opt-in) |
 
 > Edit & Soft-Delete permissions (`*.edit`, `*.delete`) are **never** included in any preset — Owner must opt-in per key via checkboxes.  
 > Custom keys are validated against the **76-code `MCP_PERMISSION_CATALOG`**.
 
+### Copy Permissions from Existing User (`copy_from_user_id`)
+- `GET /api/v1/mcp-keys/copyable-users` lists all active human users (`is_service_account == False`, `status == "active"`) with their `assignable_permissions` and `excluded_forbidden_permissions`.
+- When creating or updating a key with `copy_from_user_id`, the backend automatically strips all **19 `FORBIDDEN_MCP_PERMISSION_CODES`** (and also strips `OWNER_ONLY_PERMISSION_CODES` if the caller is not the System Owner).
+- The copied user ID (`copied_from_user_id`) and name (`copied_from_user_name`) are stored for auditability, and checkboxes can still be edited freely afterwards (in which case `preset_code` becomes `"user_copy"` or `"custom"`).
+
 ### Dynamic Tool Hiding + Execution Enforcement
-- `tools/list` filters `MCP_TOOLS` using `tool.is_allowed(ctx.permissions)`: unpermitted tools are **completely hidden** from the AI agent.
+- `tools/list` filters `MCP_TOOLS` using **both** `tool.is_allowed(ctx.permissions)` **and** `tool_mode` (`tool.slm_core` when `tool_mode == "slm_compact"`): unpermitted or out-of-profile tools are **completely hidden** from the AI agent.
 - `tools/call` re-evaluates `tool.is_allowed(ctx.permissions)` at runtime and rejects unauthorized calls with `"error": "permission_denied"`.
 
 ### Hard Guardrails — Never Exposed to MCP or REST API Keys
@@ -425,66 +473,77 @@ Every MCP API key creates a dedicated `User` record (`role = employee`, `status 
 
 ---
 
-## 8. Complete MCP Tool Reference (72 Tools)
+## 8. Complete MCP Tool Reference (77 Full Tools / 16 Compact SLM Tools)
 
-### Daily Bulk & Cash-in-Hand (2)
-| Tool | Hint | Required Permission(s) |
-| :--- | :--- | :--- |
-| `reconcile_daily_cash` | read-only | `accounts.cash_book.view` OR `cash_report.view` |
-| `commit_daily_batch` | write (idempotent) | Per submitted non-empty section: `sales.create`, `collection.create`, `expense.create`, `accounts.cash_out.create` |
+> **Compact SLM Mode (`tool_mode = "slm_compact"`):** Exposes only the **16 `SLM`**-marked daily operational tools below (subject to key permissions).  
+> **Key Zero-Math & Bengali Upgrades Across Existing Tools:**
+> - `create_sale`: Passing `total_price` without `unit_price` automatically sets `pricing_mode="total_price"` and computes `unit_price = total_price / quantity`; `pay_full=true` sets `paid_amount = grand_total`; `date` accepts `"today"`, `"yesterday"`, `"গতকাল"`, or Bengali digits.
+> - `create_collection`: Accepts `pay_full_due=true`, `date` (`"today"`/`"yesterday"`/`"গতকাল"`), and Bengali `payment_method` (`"নগদ"` -> `"cash"`, `"বিকাশ"` -> `"bkash"`).
+> - `create_cash_out`: Passing `source_type="customer_collection"` + `customer` auto-computes remaining un-cashed-out collection amount if `amount` is omitted, warns on duplicate customer cash-outs, and auto-sets reason `"<Name> এর <amount> টাকা জমা"`; `source_type="cash_sale"` auto-sets `"নগদ বিক্রি এর টাকা জমা"`.
+> - `list_sales`, `list_collections`, `list_expenses`, `list_cash_outs`: Accept flexible `date` filters and return top-level aggregate totals (`total_grand_total`, `total_paid`, `total_due`, `total_amount`, `by_category`, etc.).
 
-### Customers (6)
-| Tool | Hint | Required Permission(s) |
-| :--- | :--- | :--- |
-| `search_customers` | read-only | `customer.view` OR `customer.due.view` |
-| `get_customer_ledger` | read-only | `customer.view` |
-| `get_customer_dues_summary` | read-only | `customer.due.view` |
-| `create_customer` | write | `customer.create` |
-| `update_customer` | write | `customer.edit` OR `customer.physical_page.manage` *(updating non-page fields requires `customer.edit`)* |
-| `delete_customer` | soft-delete | `customer.delete` |
+### Daily Bulk, AI Context & Cash-in-Hand (4)
+| Tool | Hint | SLM | Required Permission(s) |
+| :--- | :--- | :---: | :--- |
+| `get_business_context` | read-only | `SLM` | `dashboard.view` OR `product.view` OR `customer.view` OR `expense.category.view` OR `accounts.cash_book.view` *(sections filtered per permission)* |
+| `add_cash_sale_remainder` | write (idempotent) | `SLM` | `sales.create` |
+| `reconcile_daily_cash` | read-only | — | `accounts.cash_book.view` OR `cash_report.view` |
+| `commit_daily_batch` | write (idempotent) | — | Per submitted non-empty section: `sales.create`, `collection.create`, `expense.create`, `accounts.cash_out.create` |
+
+### Customers (7)
+| Tool | Hint | SLM | Required Permission(s) |
+| :--- | :--- | :---: | :--- |
+| `get_customer_snapshot` | read-only | `SLM` | `customer.view` OR `customer.due.view` |
+| `search_customers` | read-only | `SLM` | `customer.view` OR `customer.due.view` |
+| `get_customer_ledger` | read-only | — | `customer.view` |
+| `get_customer_dues_summary` | read-only | — | `customer.due.view` |
+| `create_customer` | write | — | `customer.create` |
+| `update_customer` | write | — | `customer.edit` OR `customer.physical_page.manage` *(updating non-page fields requires `customer.edit`)* |
+| `delete_customer` | soft-delete | — | `customer.delete` |
 
 ### Products (4)
-| Tool | Hint | Required Permission(s) |
-| :--- | :--- | :--- |
-| `search_products` | read-only | `product.view` |
-| `create_product` | write | `product.create` |
-| `update_product` | write | `product.edit` |
-| `delete_product` | soft-delete | `product.delete` |
+| Tool | Hint | SLM | Required Permission(s) |
+| :--- | :--- | :---: | :--- |
+| `search_products` | read-only | — | `product.view` |
+| `create_product` | write | — | `product.create` |
+| `update_product` | write | — | `product.edit` |
+| `delete_product` | soft-delete | — | `product.delete` |
 
 ### Sales (4)
-| Tool | Hint | Required Permission(s) |
-| :--- | :--- | :--- |
-| `list_sales` | read-only | `sales.view` |
-| `create_sale` | write | `sales.create` |
-| `update_sale` | write | `sales.edit` |
-| `delete_sale` | soft-delete | `sales.delete` |
+| Tool | Hint | SLM | Required Permission(s) |
+| :--- | :--- | :---: | :--- |
+| `list_sales` | read-only | `SLM` | `sales.view` |
+| `create_sale` | write | `SLM` | `sales.create` |
+| `update_sale` | write | — | `sales.edit` |
+| `delete_sale` | soft-delete | — | `sales.delete` |
 
 ### Customer Collections (4)
-| Tool | Hint | Required Permission(s) |
-| :--- | :--- | :--- |
-| `list_collections` | read-only | `collection.view` |
-| `create_collection` | write | `collection.create` |
-| `update_collection` | write | `collection.edit` |
-| `delete_collection` | soft-delete | `collection.delete` |
+| Tool | Hint | SLM | Required Permission(s) |
+| :--- | :--- | :---: | :--- |
+| `list_collections` | read-only | `SLM` | `collection.view` |
+| `create_collection` | write | `SLM` | `collection.create` |
+| `update_collection` | write | — | `collection.edit` |
+| `delete_collection` | soft-delete | — | `collection.delete` |
 
 ### Expenses & Expense Categories (6)
-| Tool | Hint | Required Permission(s) |
-| :--- | :--- | :--- |
-| `list_expense_categories` | read-only | `expense.category.view` OR `expense.view` OR `expense.create` |
-| `create_expense_category` | write | `expense.category.create` |
-| `list_expenses` | read-only | `expense.view` |
-| `create_expense` | write | `expense.create` |
-| `update_expense` | write | `expense.edit` |
-| `delete_expense` | soft-delete | `expense.delete` |
+| Tool | Hint | SLM | Required Permission(s) |
+| :--- | :--- | :---: | :--- |
+| `list_expense_categories` | read-only | — | `expense.category.view` OR `expense.view` OR `expense.create` |
+| `create_expense_category` | write | — | `expense.category.create` |
+| `list_expenses` | read-only | `SLM` | `expense.view` |
+| `create_expense` | write | `SLM` | `expense.create` |
+| `update_expense` | write | — | `expense.edit` |
+| `delete_expense` | soft-delete | — | `expense.delete` |
 
-### Cash Book & Cash Out (5)
-| Tool | Hint | Required Permission(s) |
-| :--- | :--- | :--- |
-| `get_cash_book` | read-only | `accounts.cash_book.view` OR `reports.view` |
-| `list_cash_outs` | read-only | `cash_out.view` |
-| `create_cash_out` | write | `accounts.cash_out.create` |
-| `update_cash_out` | write | `cash_out.edit` |
-| `delete_cash_out` | soft-delete | `cash_out.delete` |
+### Cash Book & Cash Out (6)
+| Tool | Hint | SLM | Required Permission(s) |
+| :--- | :--- | :---: | :--- |
+| `get_cash_book` | read-only | `SLM` | `accounts.cash_book.view` OR `reports.view` |
+| `get_collection_cash_out_status` | read-only | `SLM` | `collection.view` **AND** `cash_out.view` |
+| `list_cash_outs` | read-only | — | `cash_out.view` |
+| `create_cash_out` | write | `SLM` | `accounts.cash_out.create` |
+| `update_cash_out` | write | — | `cash_out.edit` |
+| `delete_cash_out` | soft-delete | — | `cash_out.delete` |
 
 ### Suppliers & Supplier Payments (9)
 | Tool | Hint | Required Permission(s) |
@@ -536,16 +595,17 @@ Every MCP API key creates a dedicated `User` record (`role = employee`, `status 
 | `delete_farm_delivery` | soft-delete | `farm.delivery.delete` |
 | `get_farm_report` | read-only | `farm.report` |
 
-### Dashboard & Reports (7)
-| Tool | Hint | Required Permission(s) |
-| :--- | :--- | :--- |
-| `get_dashboard_overview` | read-only | `dashboard.view` OR `dashboard.filtered.view` |
-| `get_daily_cash_report` | read-only | `cash_report.view` |
-| `get_daily_stock_report` | read-only | `stock_report.view` |
-| `get_sales_report` | read-only | `reports.view` OR `sales.report.view` |
-| `get_expense_report` | read-only | `expense.report.view` |
-| `get_collection_report` | read-only | `reports.view` OR `collection.report` |
-| `get_cash_out_report` | read-only | `cash_out_report.view` |
+### Dashboard & Reports (8)
+| Tool | Hint | SLM | Required Permission(s) |
+| :--- | :--- | :---: | :--- |
+| `get_daily_summary` | read-only | `SLM` | `accounts.cash_book.view` OR `cash_report.view` OR `reports.view` OR `dashboard.view` *(sections filtered per permission)* |
+| `get_dashboard_overview` | read-only | — | `dashboard.view` OR `dashboard.filtered.view` |
+| `get_daily_cash_report` | read-only | `SLM` | `cash_report.view` |
+| `get_daily_stock_report` | read-only | `SLM` | `stock_report.view` |
+| `get_sales_report` | read-only | — | `reports.view` OR `sales.report.view` |
+| `get_expense_report` | read-only | — | `expense.report.view` |
+| `get_collection_report` | read-only | — | `reports.view` OR `collection.report` |
+| `get_cash_out_report` | read-only | — | `cash_out_report.view` |
 
 > **Restricted Fields Inside Read Tools:**
 > - `get_customer_ledger` hides summary financial cards (`total_sales`, `total_collections`, `current_due`, `net_due`, etc.) unless the key holds `customer.ledger.summary.view`.
@@ -579,33 +639,35 @@ curl -s "https://your-domain.com/api/v1/accounts/cash-book" \
 
 ### Database Changes
 1. **`users.is_service_account`** (`BOOLEAN NOT NULL DEFAULT false`, indexed `ix_users_is_service_account`)
-2. **`mcp_api_keys`**: `id`, `created_at`, `updated_at`, `is_deleted`, `name`, `description`, `key_prefix`, `key_hash` (unique), `permissions_json`, `preset_code`, `is_active`, `expires_at`, `last_used_at`, `usage_count`, `service_user_id` (unique FK -> `users.id` `ON DELETE RESTRICT`), `created_by_id` (FK -> `users.id` `ON DELETE SET NULL`), `revoked_at`.
-3. **`mcp_idempotency_records`**: `id`, `created_at`, `updated_at`, `is_deleted`, `mcp_api_key_id` (FK -> `mcp_api_keys.id` `ON DELETE CASCADE`), `idempotency_key`, `operation`, `request_hash`, `response_json`, with unique constraint `uq_mcp_idempotency_key (mcp_api_key_id, operation, idempotency_key)`.
+2. **`mcp_api_keys`**: `id`, `created_at`, `updated_at`, `name`, `description`, `key_prefix`, `key_hash` (unique), `permissions_json`, `preset_code`, **`tool_mode`** (`VARCHAR(30) NOT NULL DEFAULT 'full'`), **`copied_from_user_id`** (`VARCHAR(36) NULL`), `is_active`, `expires_at`, `last_used_at`, `usage_count`, `service_user_id` (unique FK -> `users.id` `ON DELETE RESTRICT`), `created_by_id` (FK -> `users.id` `ON DELETE SET NULL`), `revoked_at`.
+3. **`mcp_idempotency_records`**: `id`, `created_at`, `updated_at`, `mcp_api_key_id` (FK -> `mcp_api_keys.id` `ON DELETE CASCADE`), `idempotency_key`, `operation`, `request_hash`, `response_json`, with unique constraint `uq_mcp_idempotency_key (mcp_api_key_id, operation, idempotency_key)`.
 4. **Seeded Permission:** `mcp_key.manage` (`module = "mcp"`), excluded from default Admin/Employee seed lists in `backend/app/db/seed.py`.
 
 ### Migration & Render/Docker Startup Compatibility
-- Alembic migration: `backend/alembic/versions/f8a9b0c1d2e3_add_mcp_api_keys_and_idempotency.py` (`down_revision = "e1f2a3b4c5d6"`).
-- Root `start.sh` imports `app.models.Base`, runs `alembic upgrade head`, then `Base.metadata.create_all`, then `ensure_compat_columns` (adds `users.is_service_account` + index safely if missing on an existing DB with a diverged `alembic_version`), and finally runs `seed_initial_data`.
+- Initial MCP migration: `backend/alembic/versions/f8a9b0c1d2e3_add_mcp_api_keys_and_idempotency.py` (`down_revision = "e1f2a3b4c5d6"`).
+- Additive upgrade migration: `backend/alembic/versions/g9b0c1d2e3f4_add_mcp_key_tool_mode.py` (`down_revision = "f8a9b0c1d2e3"`) — idempotently adds `tool_mode` (default `'full'`) and `copied_from_user_id` to `mcp_api_keys`. Existing production keys automatically default to `tool_mode = "full"`.
+- Root `start.sh` imports `app.models.Base`, runs `alembic upgrade head`, then `Base.metadata.create_all`, then `ensure_compat_columns` (idempotently adds `users.is_service_account` + index and `mcp_api_keys.tool_mode` + `mcp_api_keys.copied_from_user_id` if missing on a DB with a diverged `alembic_version`), and finally runs `seed_initial_data`.
 
 ### Complete File Map
 **Backend (Core MCP Package):**
 - `backend/app/mcp/__init__.py`
-- `backend/app/mcp/permissions.py` — 76-perm catalog, 3 presets, 19 forbidden codes, `validate_mcp_permissions`
-- `backend/app/mcp/resolver.py` — Smart Entity Resolver (UUID, code, physical page `#`, exact/partial name)
+- `backend/app/mcp/helpers.py` — Bengali digit/text/Unicode normalization, chandrabindu/diacritic fuzzy folding, flexible date parsing (`today`, `yesterday`, `গতকাল`, `০-৯`), Bangla payment normalization, and `compact_json_schema`
+- `backend/app/mcp/permissions.py` — 76-perm catalog, 4 presets (`slm_daily_agent` included), 2 tool modes (`slm_compact`, `full`), 19 forbidden codes, `validate_mcp_permissions`
+- `backend/app/mcp/resolver.py` — Smart Entity Resolver (UUID, code, English & Bengali physical page `#`, NFC/fuzzy name, `resolve_cash_sale_customer`, candidate hints)
 - `backend/app/mcp/batch_service.py` — `reconcile_daily_cash`, atomic `commit_daily_batch`, `run_with_idempotency`
-- `backend/app/mcp/tools.py` — 72 Pydantic-validated `MCP_TOOLS` + `_write_tool_audit` + `_dump`
-- `backend/app/mcp/protocol.py` — JSON-RPC 2.0 handler, capabilities, resources & prompts
+- `backend/app/mcp/tools.py` — 77 Pydantic-validated `MCP_TOOLS` (16 `slm_core` daily tools) + `_write_tool_audit` + `_dump`
+- `backend/app/mcp/protocol.py` — JSON-RPC 2.0 handler, `slm_compact` schema/output compaction, capabilities, resources (`egg://context/business`) & prompts
 
 **Backend (Models, Auth, Services, Endpoints, Migration & Tests):**
 - `backend/app/models/mcp_api_key.py`, `backend/app/models/mcp_idempotency.py`, `backend/app/models/user.py`, `backend/app/models/__init__.py`
 - `backend/app/schemas/mcp_key.py`, `backend/app/core/security.py`
-- `backend/app/services/mcp_key_service.py`, `backend/app/services/role_service.py`, `backend/app/services/auth_service.py`, `backend/app/services/user_service.py`
+- `backend/app/services/mcp_key_service.py` (includes `list_copyable_users`, `copy_from_user_id` stripping, `tool_mode` resolution), `backend/app/services/role_service.py`, `backend/app/services/auth_service.py`, `backend/app/services/user_service.py`
 - `backend/app/services/{sale,customer_collection,expense,cash_out,cash_book}_service.py` (`commit: bool = True`, collision-safe voucher numbers, UTC datetime normalization)
 - `backend/app/repositories/{user,role}_repository.py`
 - `backend/app/dependencies/{auth,permissions}.py`
 - `backend/app/api/v1/endpoints/{mcp,mcp_keys,accounts,auth,customers,dashboard}.py`, `backend/app/api/v1/router.py`
 - `backend/app/db/seed.py`
-- `backend/alembic/versions/f8a9b0c1d2e3_add_mcp_api_keys_and_idempotency.py`
+- `backend/alembic/versions/f8a9b0c1d2e3_add_mcp_api_keys_and_idempotency.py`, `backend/alembic/versions/g9b0c1d2e3f4_add_mcp_key_tool_mode.py`
 - `backend/tests/test_mcp_server.py`
 
 **Frontend (Admin UI) & Ops:**

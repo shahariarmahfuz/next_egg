@@ -48,6 +48,7 @@ import {
   LoginRequest,
   LowStockProductItem,
   McpActivityItem,
+  McpCopyableUser,
   McpKeyCreatePayload,
   McpKeyCreateResponse,
   McpKeyItem,
@@ -1041,6 +1042,9 @@ export const calculatorService = {
 export const mcpKeyService = {
   getMeta: async () => {
     return http.get<McpKeyMetaResponse>("/mcp-keys/meta");
+  },
+  getCopyableUsers: async () => {
+    return http.get<McpCopyableUser[]>("/mcp-keys/copyable-users");
   },
   listKeys: async () => {
     return http.get<McpKeyItem[]>("/mcp-keys");
