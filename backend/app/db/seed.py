@@ -100,6 +100,8 @@ DEFAULT_PERMISSIONS = [
     {"code": "product.view", "name": "View Products", "module": "product", "description": "View product catalog and inventory"},
     {"code": "product.create", "name": "Create Products", "module": "product", "description": "Add new products to catalog"},
     {"code": "product.edit", "name": "Edit Products", "module": "product", "description": "Update product details and pricing"},
+    {"code": "product.stock.adjust", "name": "Adjust Product Stock", "module": "product", "description": "Adjust product stock with tracked adjustment row in Cash Book Print and Stock Report"},
+    {"code": "product.stock.direct_adjust", "name": "Direct Stock Adjustment (Silent)", "module": "product", "description": "Directly update closing stock without altering previous stock or showing an adjustment row"},
     {"code": "product.delete", "name": "Delete Products", "module": "product", "description": "Remove products from catalog"},
 
     # Supplier module
@@ -280,6 +282,7 @@ async def seed_initial_data(db: AsyncSession) -> None:
         "supplier.balance.adjustment.delete",
         "customer.ledger.summary.view",
         "mcp_key.manage",
+        "product.stock.direct_adjust",
         "farm.delete",
         "farm.production.delete",
         "farm.delivery.delete",
@@ -296,6 +299,8 @@ async def seed_initial_data(db: AsyncSession) -> None:
             auto_grant_admin = {"cash_out.view", "cash_out.edit", "cash_out.delete", "stock_report.view", "cash_report.view", "cash_out_report.view", "calculator.view"}
             if "customer.physical_page.manage" in newly_created_permissions:
                 auto_grant_admin.add("customer.physical_page.manage")
+            if "product.stock.adjust" in newly_created_permissions:
+                auto_grant_admin.add("product.stock.adjust")
             new_admin_perms = [p for p in admin_perms if p.code not in existing_codes and p.code in auto_grant_admin]
             if new_admin_perms:
                 combined = list(admin_role.permissions) + new_admin_perms

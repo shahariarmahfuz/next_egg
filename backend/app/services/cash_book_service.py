@@ -14,6 +14,7 @@ from app.models.customer_collection import CustomerCollection
 from app.models.cash_out import CashOut
 from app.models.expense import Expense
 from app.models.product import Product
+from app.models.stock_adjustment import StockAdjustment
 from app.models.product_return import ProductReturn, ProductReturnItem
 from app.models.purchase import Purchase, PurchaseItem
 from app.models.sale import Sale, SaleItem
@@ -503,13 +504,49 @@ class CashBookService:
                     ).all()
                 )
 
+                day_adj_rows = (
+                    await db.execute(
+                        select(
+                            StockAdjustment.product_id,
+                            StockAdjustment.adjustment_type,
+                            func.coalesce(func.sum(StockAdjustment.quantity_change), 0.0),
+                        )
+                        .where(
+                            StockAdjustment.adjustment_date >= start_utc,
+                            StockAdjustment.adjustment_date <= end_utc,
+                        )
+                        .group_by(StockAdjustment.product_id, StockAdjustment.adjustment_type)
+                    )
+                ).all()
+                day_tracked_adj_map: dict[str, float] = {}
+                day_direct_adj_map: dict[str, float] = {}
+                for pid, adj_t, qty_sum in day_adj_rows:
+                    if adj_t == "tracked":
+                        day_tracked_adj_map[pid] = float(qty_sum or 0.0)
+                    elif adj_t == "direct":
+                        day_direct_adj_map[pid] = float(qty_sum or 0.0)
+
+                after_adj_map = dict(
+                    (
+                        await db.execute(
+                            select(
+                                StockAdjustment.product_id,
+                                func.coalesce(func.sum(StockAdjustment.quantity_change), 0.0),
+                            )
+                            .where(StockAdjustment.adjustment_date > end_utc)
+                            .group_by(StockAdjustment.product_id)
+                        )
+                    ).all()
+                )
+
                 for prod in active_products:
                     live_stock = float(prod.current_stock or 0.0)
                     after_in = (float(after_purch_map.get(prod.id, 0.0)) - float(after_pret_map.get(prod.id, 0.0))) + float(
                         after_sret_map.get(prod.id, 0.0)
                     )
                     after_out = float(after_sales_map.get(prod.id, 0.0))
-                    closing_stock = round(live_stock - after_in + after_out, 4)
+                    after_adj = float(after_adj_map.get(prod.id, 0.0))
+                    closing_stock = round(live_stock - after_in + after_out - after_adj, 4)
                     if abs(closing_stock) < 1e-6:
                         closing_stock = 0.0
 
@@ -544,11 +581,27 @@ class CashBookService:
                     if abs(due_sold) < 1e-6:
                         due_sold = 0.0
 
-                    previous_stock = round(closing_stock - day_purch - sret_qty + day_sold, 4)
+                    tracked_adj = round(float(day_tracked_adj_map.get(prod.id, 0.0)), 4)
+                    if abs(tracked_adj) < 1e-6:
+                        tracked_adj = 0.0
+                    direct_adj = round(float(day_direct_adj_map.get(prod.id, 0.0)), 4)
+                    if abs(direct_adj) < 1e-6:
+                        direct_adj = 0.0
+                    total_adj = round(tracked_adj + direct_adj, 4)
+
+                    previous_stock = round(closing_stock - day_purch - sret_qty + day_sold - total_adj, 4)
                     if abs(previous_stock) < 1e-6:
                         previous_stock = 0.0
 
-                    if previous_stock != 0 or day_purch != 0 or sret_qty != 0 or day_sold != 0 or closing_stock != 0:
+                    if (
+                        previous_stock != 0
+                        or day_purch != 0
+                        or sret_qty != 0
+                        or day_sold != 0
+                        or tracked_adj != 0
+                        or direct_adj != 0
+                        or closing_stock != 0
+                    ):
                         stock_summary.append(
                             CashBookStockItem(
                                 product_id=prod.id,
@@ -562,6 +615,7 @@ class CashBookService:
                                 regular_sales=regular_sold,
                                 tracked_customer_sales=tracked_sold,
                                 sales=day_sold,
+                                stock_adjustment=tracked_adj,
                                 closing_stock=closing_stock,
                             )
                         )

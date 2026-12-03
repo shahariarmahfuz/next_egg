@@ -7,7 +7,7 @@ export interface ConfiguredCustomerInfo {
 export interface StockMovementItem {
   id: string;
   timestamp: string;
-  type: "purchase" | "sale" | "purchase_return" | "sale_return";
+  type: "purchase" | "sale" | "purchase_return" | "sale_return" | "stock_adjustment";
   type_label: string;
   reference_no: string;
   party_name?: string | null;
@@ -49,6 +49,7 @@ export interface DailyStockReportData {
   configured_customer?: ConfiguredCustomerInfo | null;
   purchase_returns: number;
   sale_returns: number;
+  stock_adjustment?: number;
   remaining_stock: number;
   final_remaining_stock?: number;
   movements?: StockMovementItem[];

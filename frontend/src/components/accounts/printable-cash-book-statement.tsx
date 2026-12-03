@@ -556,6 +556,7 @@ export const PrintableCashBookStatement = React.forwardRef<
 
   const stockItems = summary.stock_summary || [];
   const hasSaleReturns = stockItems.some((st) => (st.sale_returns || 0) !== 0);
+  const hasStockAdjustments = stockItems.some((st) => (st.stock_adjustment || 0) !== 0);
   const hasTrackedCustomer = Boolean(summary.tracked_customer_name && summary.tracked_customer_name.trim());
   const trackedCustomerName = summary.tracked_customer_name?.trim() || "";
 
@@ -1070,6 +1071,30 @@ export const PrintableCashBookStatement = React.forwardRef<
                                 })}
                               </tr>
                             </>
+                          )}
+                          {hasStockAdjustments && (
+                            <tr>
+                              <td className="px-1.5 py-[2px] font-medium text-gray-700 border-r hairline-light whitespace-nowrap">
+                                এডজাস্ট
+                              </td>
+                              {stockItems.map((st) => {
+                                const adj = st.stock_adjustment || 0;
+                                const adjLabel =
+                                  adj > 0
+                                    ? `+${formatNumber(adj)}`
+                                    : adj < 0
+                                    ? formatNumber(adj)
+                                    : "0";
+                                return (
+                                  <td
+                                    key={`adj-${st.product_id}`}
+                                    className="px-1 py-[2px] text-right tabular font-medium text-gray-900 border-r last:border-r-0 hairline-light"
+                                  >
+                                    {adjLabel}
+                                  </td>
+                                );
+                              })}
+                            </tr>
                           )}
                         </tbody>
                         <tfoot>

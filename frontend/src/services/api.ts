@@ -225,7 +225,16 @@ export const productService = {
     return http.patch<ProductItem>(`/products/${id}/status`, { status });
   },
 
-  correctStock: async (id: string, payload: { actual_stock: number }) => {
+  correctStock: async (
+    id: string,
+    payload: {
+      actual_stock: number;
+      adjustment_type?: "tracked" | "direct";
+      adjustment_date?: string;
+      reason?: string;
+      notes?: string;
+    }
+  ) => {
     return http.patch<ProductItem>(`/products/${id}/correct-stock`, payload);
   },
 

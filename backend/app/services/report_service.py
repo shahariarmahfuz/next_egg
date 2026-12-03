@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.exceptions.custom import BadRequestException, NotFoundException
 from app.core.datetime_utils import get_business_tz
 from app.models.product import Product
+from app.models.stock_adjustment import StockAdjustment
 from app.models.product_return import ProductReturn, ProductReturnItem
 from app.models.purchase import Purchase, PurchaseItem
 from app.models.sale import Sale, SaleItem
@@ -257,6 +258,50 @@ class ReportService:
                 "payment_status": None,
             })
 
+        adj_res = (
+            await db.execute(
+                select(StockAdjustment)
+                .where(
+                    StockAdjustment.product_id == product_id,
+                    StockAdjustment.adjustment_date >= start_utc,
+                    StockAdjustment.adjustment_date <= end_utc,
+                )
+                .order_by(StockAdjustment.adjustment_date.asc(), StockAdjustment.id.asc())
+            )
+        ).scalars().all()
+
+        day_tracked_adj = 0.0
+        day_direct_adj = 0.0
+        for adj in adj_res:
+            qty_chg = float(adj.quantity_change)
+            if adj.adjustment_type == "tracked":
+                day_tracked_adj += qty_chg
+                raw_movements.append({
+                    "id": adj.id,
+                    "timestamp": adj.adjustment_date,
+                    "type": "stock_adjustment",
+                    "type_label": "Stock Adjustment",
+                    "reference_no": "ADJ",
+                    "party_name": adj.reason or "Stock Adjustment",
+                    "in_out": "IN" if qty_chg >= 0 else "OUT",
+                    "quantity": abs(qty_chg),
+                    "unit_price": 0.0,
+                    "total_price": 0.0,
+                    "cash_quantity": 0.0,
+                    "due_quantity": 0.0,
+                    "payment_status": None,
+                })
+            elif adj.adjustment_type == "direct":
+                day_direct_adj += qty_chg
+
+        day_tracked_adj = round(day_tracked_adj, 4)
+        if abs(day_tracked_adj) < 1e-6:
+            day_tracked_adj = 0.0
+        day_direct_adj = round(day_direct_adj, 4)
+        if abs(day_direct_adj) < 1e-6:
+            day_direct_adj = 0.0
+        day_all_adj = round(day_tracked_adj + day_direct_adj, 4)
+
         # 2. Determine End-of-Day Remaining Stock (Anchored to authoritative product.current_stock)
         live_current_stock = float(product.current_stock)
 
@@ -309,9 +354,19 @@ class ReportService:
             )
         ).scalar_one()
 
+        after_adjustments = (
+            await db.execute(
+                select(func.coalesce(func.sum(StockAdjustment.quantity_change), 0.0))
+                .where(
+                    StockAdjustment.product_id == product_id,
+                    StockAdjustment.adjustment_date > end_utc,
+                )
+            )
+        ).scalar_one()
+
         after_net_inflow = (float(after_purchases) - float(after_purch_returns)) + float(after_sale_returns)
         after_net_outflow = float(after_sales)
-        end_of_day_stock = live_current_stock - after_net_inflow + after_net_outflow
+        end_of_day_stock = live_current_stock - after_net_inflow + after_net_outflow - float(after_adjustments)
 
         if abs(end_of_day_stock) < 1e-6:
             end_of_day_stock = 0.0
@@ -326,8 +381,8 @@ class ReportService:
         day_net_inflow = (day_purchases - day_purch_returns) + day_sale_returns
 
         # Previous Stock (start of day balance):
-        # Previous Stock + Day Net Inflow - Day Regular Sales = Remaining Stock
-        previous_stock = round(remaining_stock - day_net_inflow + day_sales, 4)
+        # Previous Stock + Day Net Inflow - Day Regular Sales + Day Adjustments = Remaining Stock
+        previous_stock = round(remaining_stock - day_net_inflow + day_sales - day_all_adj, 4)
 
         if abs(remaining_stock) < 1e-6:
             remaining_stock = 0.0
@@ -340,8 +395,11 @@ class ReportService:
         if abs(total_stock) < 1e-6:
             total_stock = 0.0
 
-        # Sort movements chronologically
-        raw_movements.sort(key=lambda m: (m["timestamp"], m["id"]))
+        # Sort movements chronologically (normalize naive timestamps e.g. from SQLite)
+        def _ts_utc(ts: datetime) -> datetime:
+            return ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts.astimezone(timezone.utc)
+
+        raw_movements.sort(key=lambda m: (_ts_utc(m["timestamp"]), m["id"]))
 
         # Calculate Running Balance for the day starting from previous_stock
         current_running = previous_stock
@@ -382,6 +440,7 @@ class ReportService:
             configured_customer=configured_customer_info,
             purchase_returns=round(day_purch_returns, 4),
             sale_returns=round(day_sale_returns, 4),
+            stock_adjustment=round(day_tracked_adj, 4),
             remaining_stock=round(remaining_stock, 4),
             final_remaining_stock=round(final_remaining_stock, 4),
             movements=movements,

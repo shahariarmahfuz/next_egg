@@ -27,6 +27,7 @@ API_KEY_BLOCKED_PATH_SEGMENTS = (
     "/supplier-balance-adjustments",
     "/adjust-balance",
     "/correct-stock",
+    "/stock-adjustments",
     "/auth/recovery",
     "/calculators",
 )

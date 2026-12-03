@@ -158,6 +158,7 @@ function sortPermissions(perms: PermissionItem[]): PermissionItem[] {
 const OWNER_ONLY_PERMISSION_CODES = new Set([
   "customer.ledger.summary.view",
   "mcp_key.manage",
+  "product.stock.direct_adjust",
 ]);
 
 export function RolePermissionMatrix({ role, allPermissions, onSaved, onDeleteRole }: RolePermissionMatrixProps) {

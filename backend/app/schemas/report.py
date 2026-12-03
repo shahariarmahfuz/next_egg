@@ -16,7 +16,7 @@ class StockMovementItem(BaseModel):
 
     id: str
     timestamp: datetime
-    type: str  # "purchase", "sale", "purchase_return", "sale_return"
+    type: str  # "purchase", "sale", "purchase_return", "sale_return", "stock_adjustment"
     type_label: str
     reference_no: str
     party_name: Optional[str] = None
@@ -63,6 +63,7 @@ class DailyStockReportResponse(BaseModel):
     configured_customer: Optional[ConfiguredCustomerInfo] = None
     purchase_returns: float
     sale_returns: float
+    stock_adjustment: float = 0.0
     remaining_stock: float
     final_remaining_stock: float = 0.0
 

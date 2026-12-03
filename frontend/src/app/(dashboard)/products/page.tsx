@@ -257,6 +257,8 @@ export default function ProductsPage() {
                               <Edit className="h-3.5 w-3.5" />
                             </Link>
                           </Button>
+                        </HasPermission>
+                        <HasPermission code={["product.stock.adjust", "product.stock.direct_adjust"]}>
                           <Button
                             variant="ghost"
                             size="icon"

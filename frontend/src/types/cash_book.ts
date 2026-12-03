@@ -60,6 +60,7 @@ export interface CashBookStockItem {
   regular_sales?: number;
   tracked_customer_sales?: number;
   sales: number;
+  stock_adjustment?: number;
   closing_stock: number;
 }
 

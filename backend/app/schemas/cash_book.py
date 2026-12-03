@@ -67,6 +67,7 @@ class CashBookStockItem(BaseModel):
     regular_sales: float = 0.0
     tracked_customer_sales: float = 0.0
     sales: float = 0.0
+    stock_adjustment: float = 0.0
     closing_stock: float = 0.0
 
 

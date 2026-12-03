@@ -452,7 +452,10 @@ export default function StockReportPage() {
               const totalSales = report.sales ?? (cashSales + dueSales);
               const saleReturns = report.sale_returns ?? 0;
               const purchaseReturns = report.purchase_returns ?? 0;
-              const remainingStock = report.remaining_stock ?? (totalStock - totalSales + saleReturns - purchaseReturns);
+              const stockAdjustment = report.stock_adjustment ?? 0;
+              const remainingStock =
+                report.remaining_stock ??
+                (totalStock - totalSales + saleReturns - purchaseReturns + stockAdjustment);
               const trackedCustomerQty = report.tracked_customer_qty ?? report.customer_sales ?? 0;
               const finalRemainingStock = report.final_remaining_stock ?? (remainingStock - trackedCustomerQty);
               const trackedCustomerName = report.configured_customer?.name || "Tracked Customer";
@@ -642,6 +645,41 @@ export default function StockReportPage() {
                           </div>
                         )}
 
+                        {/* Conditional Row: Stock Adjustment (only shown when tracked adjustment != 0) */}
+                        {stockAdjustment !== 0 && (
+                          <div className="flex items-center justify-between">
+                            <span
+                              className={`font-semibold flex items-center ${
+                                stockAdjustment > 0
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-amber-600 dark:text-amber-400"
+                              }`}
+                            >
+                              <span
+                                className={`inline-flex items-center justify-center h-4 w-4 rounded-full text-[10px] font-black mr-1.5 shrink-0 ${
+                                  stockAdjustment > 0
+                                    ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 print:bg-emerald-50"
+                                    : "bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-400 print:bg-amber-50"
+                                }`}
+                              >
+                                {stockAdjustment > 0 ? "+" : "-"}
+                              </span>
+                              Stock Adjustment
+                            </span>
+                            <span
+                              className={`font-mono font-bold text-sm ${
+                                stockAdjustment > 0
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-amber-600 dark:text-amber-400"
+                              }`}
+                            >
+                              {stockAdjustment > 0
+                                ? `+ ${formatNumber(stockAdjustment)}`
+                                : `- ${formatNumber(Math.abs(stockAdjustment))}`}
+                            </span>
+                          </div>
+                        )}
+
                         <div className="border-t border-slate-200 dark:border-slate-800 print:border-slate-300" />
 
                         {/* Subtotal Row: Remaining Stock */}
@@ -694,8 +732,8 @@ export default function StockReportPage() {
                     </Card>
                   </div>
 
-                  {/* Returns Notice (if any occurred on that day) */}
-                  {(report.purchase_returns > 0 || report.sale_returns > 0) && (
+                  {/* Returns & Adjustment Notice (if any occurred on that day) */}
+                  {(report.purchase_returns > 0 || report.sale_returns > 0 || stockAdjustment !== 0) && (
                     <div className="mt-3 flex items-center gap-2 text-xs bg-accent/40 rounded-lg p-2.5 text-muted-foreground print:border print:p-2 print:text-black">
                       <AlertCircle className="h-4 w-4 text-primary shrink-0 print:hidden" />
                       <span>
@@ -708,7 +746,14 @@ export default function StockReportPage() {
                         {report.purchase_returns > 0 && report.sale_returns > 0 && "and "}
                         {report.sale_returns > 0 && (
                           <strong className="text-foreground">
-                            {formatNumber(report.sale_returns)} {report.product.unit} Sale Returns (restocked)
+                            {formatNumber(report.sale_returns)} {report.product.unit} Sale Returns (restocked){" "}
+                          </strong>
+                        )}
+                        {(report.purchase_returns > 0 || report.sale_returns > 0) && stockAdjustment !== 0 && "and "}
+                        {stockAdjustment !== 0 && (
+                          <strong className="text-foreground">
+                            {stockAdjustment > 0 ? `+${formatNumber(stockAdjustment)}` : formatNumber(stockAdjustment)}{" "}
+                            {report.product.unit} Stock Adjustment
                           </strong>
                         )}
                         . These are shown above in Stock Reconciliation.

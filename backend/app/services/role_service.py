@@ -9,7 +9,11 @@ from app.repositories.permission_repository import permission_repository
 from app.repositories.role_repository import role_repository
 from app.schemas.role import RoleCreate, RoleUpdate
 
-OWNER_ONLY_PERMISSION_CODES = {"customer.ledger.summary.view", "mcp_key.manage"}
+OWNER_ONLY_PERMISSION_CODES = {
+    "customer.ledger.summary.view",
+    "mcp_key.manage",
+    "product.stock.direct_adjust",
+}
 
 
 def _is_owner(current_user: Optional[User]) -> bool:

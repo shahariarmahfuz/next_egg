@@ -7,6 +7,7 @@ from app.models.cash_out import CashOut
 from app.models.expense import Expense, ExpenseCategory
 from app.models.permission import Permission
 from app.models.product import Product
+from app.models.stock_adjustment import StockAdjustment
 from app.models.product_return import ProductReturn, ProductReturnItem
 from app.models.purchase import Purchase, PurchaseItem
 from app.models.role import Role, role_permissions, user_roles
@@ -42,6 +43,7 @@ __all__ = [
     "Supplier",
     "Customer",
     "Product",
+    "StockAdjustment",
     "Purchase",
     "PurchaseItem",
     "SupplierPayment",

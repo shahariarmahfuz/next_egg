@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
 
 
@@ -55,6 +55,33 @@ class ProductStatusUpdate(BaseModel):
 
 class ProductStockCorrection(BaseModel):
     actual_stock: float = Field(..., ge=0.0, description="The actual physical stock quantity")
+    adjustment_type: Literal["tracked", "direct"] = Field(
+        "tracked",
+        description="'tracked' shows Adjust (+/-) row in Cash Book Print and Stock Report; 'direct' updates closing stock silently.",
+    )
+    adjustment_date: Optional[datetime] = Field(
+        None,
+        description="Effective timestamp for the stock adjustment (defaults to current UTC time)",
+    )
+    reason: Optional[str] = Field(None, max_length=200)
+    notes: Optional[str] = Field(None, max_length=1000)
+
+
+class StockAdjustmentResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    product_id: str
+    adjustment_type: str
+    previous_stock: float
+    new_stock: float
+    quantity_change: float
+    adjustment_date: datetime
+    reason: Optional[str] = None
+    notes: Optional[str] = None
+    created_by_user_id: Optional[str] = None
+    created_by_user_name: Optional[str] = None
+    created_at: datetime
 
 
 class ProductResponse(BaseModel):
