@@ -6,6 +6,9 @@ import {
   CalculatorHistoryFilters,
   CalculatorHistoryItem,
   CashBookSummary,
+  CashSaleRemainderContextData,
+  CashSaleRemainderPayload,
+  CashSaleRemainderResponseData,
   CashOutInput,
   CashOutItem,
   CashOutUpdateInput,
@@ -466,6 +469,14 @@ export const saleService = {
 
   createSale: async (payload: SaleCreatePayload) => {
     return http.post<SaleItem>("/sales", payload);
+  },
+
+  getCashSaleRemainderContext: async (params?: { date?: string; customer_id?: string }) => {
+    return http.get<CashSaleRemainderContextData>("/sales/cash-remainder/context", params);
+  },
+
+  submitCashSaleRemainder: async (payload: CashSaleRemainderPayload) => {
+    return http.post<CashSaleRemainderResponseData>("/sales/cash-remainder", payload);
   },
 
   updateSale: async (id: string, payload: SaleUpdatePayload) => {

@@ -1,6 +1,8 @@
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Dict, Optional, Tuple
 import zoneinfo
+
+from app.exceptions.custom import BadRequestException
 
 FALLBACK_TZ = "Asia/Dhaka"
 
@@ -110,3 +112,42 @@ def get_preset_date_ranges(tz_str: Optional[str] = None) -> Dict[str, Tuple[date
         "this_month": (month_start_tz.astimezone(timezone.utc), today_end_tz.astimezone(timezone.utc)),
         "this_year": (year_start_tz.astimezone(timezone.utc), today_end_tz.astimezone(timezone.utc)),
     }
+
+
+def resolve_calendar_date_bounds(
+    tz_str: Optional[str],
+    date_str: Optional[str] = None,
+) -> Tuple[str, datetime, datetime, datetime]:
+    """
+    Resolve a single business calendar day ('today', 'yesterday', 'YYYY-MM-DD', or ISO timestamp)
+    into `(target_date_str, day_start_utc, day_end_utc, tx_dt_utc)`.
+    """
+    tz = get_business_tz(tz_str)
+    now_tz = datetime.now(tz)
+    today_d = now_tz.date()
+
+    raw = (date_str or "").strip()
+    if not raw or raw.lower() == "today":
+        target_d = today_d
+    elif raw.lower() == "yesterday":
+        target_d = today_d - timedelta(days=1)
+    elif len(raw) == 10 and raw[4] == "-" and raw[7] == "-":
+        try:
+            target_d = date.fromisoformat(raw)
+        except ValueError as exc:
+            raise BadRequestException(f"Invalid date '{date_str}'. Expected YYYY-MM-DD.") from exc
+    else:
+        try:
+            parsed_dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            target_d = parsed_dt.astimezone(tz).date() if parsed_dt.tzinfo is not None else parsed_dt.date()
+        except ValueError as exc:
+            raise BadRequestException(f"Invalid date '{date_str}'. Expected YYYY-MM-DD.") from exc
+
+    day_start_utc = datetime.combine(target_d, time.min, tzinfo=tz).astimezone(timezone.utc)
+    day_end_utc = datetime.combine(target_d, time.max, tzinfo=tz).astimezone(timezone.utc)
+    if target_d == today_d:
+        tx_dt = now_tz.astimezone(timezone.utc)
+    else:
+        tx_dt = datetime(target_d.year, target_d.month, target_d.day, 12, 0, 0, tzinfo=tz).astimezone(timezone.utc)
+
+    return target_d.strftime("%Y-%m-%d"), day_start_utc, day_end_utc, tx_dt

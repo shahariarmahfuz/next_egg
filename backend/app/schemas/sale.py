@@ -132,3 +132,89 @@ class SaleReportSummary(BaseModel):
     net_sale_amount: Optional[float] = Field(None, description="Net Sale Revenue after returns ($)")
     net_units_sold: Optional[float] = Field(None, description="Net Units Sold after returns")
 
+
+class CashSaleKnownItemInput(BaseModel):
+    product_id: str = Field(..., description="Known Product UUID (cannot match remainder_product_id)")
+    quantity: float = Field(..., gt=0.0, description="Total day quantity for this known product")
+    total_price: Optional[float] = Field(None, ge=0.0, description="Total amount for this product")
+    unit_price: Optional[float] = Field(None, ge=0.0, description="Per-unit rate if total_price is omitted")
+
+
+class CashSaleRemainderRequest(BaseModel):
+    total_quantity: float = Field(..., gt=0.0, description="Total pieces sold in cash for the day")
+    total_amount: Optional[float] = Field(
+        None, ge=0.0, description="Total cash sales amount for the day (or omit when remainder_unit_price is set)"
+    )
+    known_items: List[CashSaleKnownItemInput] = Field(
+        default_factory=list, description="Explicit known products subtracted from day totals"
+    )
+    remainder_product_id: str = Field(..., description="Product UUID receiving the remaining quantity and amount")
+    remainder_unit_price: Optional[float] = Field(
+        None, ge=0.0, description="Optional unit price for remainder product when total_amount is omitted"
+    )
+    customer_id: Optional[str] = Field(
+        None, description="Target Customer UUID (auto-resolves 'নগদ বিক্রি' if omitted)"
+    )
+    date: Optional[str] = Field(None, description="Business date (YYYY-MM-DD or ISO timestamp; defaults to today)")
+    subtract_existing_today: bool = Field(
+        True, description="Subtract sales already entered on that date for this customer"
+    )
+    dry_run: bool = Field(False, description="When true, return computed preview without saving to DB")
+    invoice_no: Optional[str] = Field(None, max_length=50, description="Optional custom invoice number")
+    notes: Optional[str] = None
+
+
+class CashSaleRemainderLineSummary(BaseModel):
+    product_id: str
+    product_name: str
+    quantity: float
+    total_price: float
+
+
+class CashSaleRemainderDeltaItem(BaseModel):
+    product_id: str
+    product_name: str
+    unit: str
+    quantity: float
+    total_price: float
+    computed_unit_price: float
+
+
+class CashSaleRemainderSaleSummary(BaseModel):
+    id: str
+    invoice_no: str
+    grand_total: float
+    paid_amount: float
+    due_amount: float
+    payment_status: str
+    sale_date: str
+
+
+class CashSaleRemainderContextResponse(BaseModel):
+    date: str
+    customer: Optional[CustomerResponse] = None
+    already_entered_today: List[CashSaleRemainderLineSummary] = Field(default_factory=list)
+
+
+class CashSaleRemainderResponse(BaseModel):
+    needs_clarification: bool = False
+    already_up_to_date: bool = False
+    dry_run: bool = False
+    committed: bool = False
+    ready_to_commit: bool = False
+    missing: Optional[str] = None
+    date: str
+    customer_id: str
+    customer_name: str
+    subtract_existing_today: bool = True
+    computed_remainder_product: Optional[str] = None
+    computed_remainder_quantity: Optional[float] = None
+    known_items_summary: List[CashSaleRemainderLineSummary] = Field(default_factory=list)
+    target_day_totals: List[CashSaleRemainderLineSummary] = Field(default_factory=list)
+    already_entered_today: List[CashSaleRemainderLineSummary] = Field(default_factory=list)
+    new_items_to_add: List[CashSaleRemainderDeltaItem] = Field(default_factory=list)
+    new_items_added: List[CashSaleRemainderDeltaItem] = Field(default_factory=list)
+    new_sale_grand_total: Optional[float] = None
+    sale: Optional[CashSaleRemainderSaleSummary] = None
+    message: Optional[str] = None
+

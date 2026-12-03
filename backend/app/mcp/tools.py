@@ -1120,278 +1120,49 @@ async def _h_add_cash_sale_remainder(
     _, day_start_utc, day_end_utc, _ = await resolve_date_bounds_utc(db, date_str=target_date_str)
 
     rem_prod = await resolve_product(db, args.remainder_product, allow_farm=False)
-
-    # Resolve and aggregate known items using Decimal precision
-    known_by_pid: Dict[str, Dict[str, Any]] = {}
-    known_qty_sum = Decimal("0")
-    known_amt_sum = Decimal("0.00")
-
-    for ki in args.known_items:
-        prod = await resolve_product(db, ki.product, allow_farm=False)
-        if prod.id == rem_prod.id:
-            raise BatchValidationError(
-                f"Product '{prod.name}' cannot appear in both 'known_items' and 'remainder_product'."
-            )
-        q_dec = Decimal(str(ki.quantity))
-        if ki.total_price is not None:
-            amt_dec = Decimal(str(ki.total_price)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        elif ki.unit_price is not None:
-            amt_dec = (q_dec * Decimal(str(ki.unit_price))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        else:
-            raise BatchValidationError(
-                f"Known item '{prod.name}' must provide either 'total_price' or 'unit_price'."
-            )
-
-        known_qty_sum += q_dec
-        known_amt_sum += amt_dec
-        if prod.id not in known_by_pid:
-            known_by_pid[prod.id] = {
-                "product": prod,
-                "qty": Decimal("0"),
-                "amt": Decimal("0.00"),
-            }
-        known_by_pid[prod.id]["qty"] += q_dec
-        known_by_pid[prod.id]["amt"] += amt_dec
-
-    total_qty_dec = Decimal(str(args.total_quantity))
-    rem_qty_dec = total_qty_dec - known_qty_sum
-    if rem_qty_dec < Decimal("-1e-6"):
-        raise BatchValidationError(
-            f"Known items quantity ({float(known_qty_sum):g}) exceeds total_quantity ({float(total_qty_dec):g})."
-        )
-    if rem_qty_dec < Decimal("0"):
-        rem_qty_dec = Decimal("0")
-
-    # Compute remainder amount or ask user cleanly if missing
-    if args.total_amount is not None:
-        total_amt_dec = Decimal(str(args.total_amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        rem_amt_dec = (total_amt_dec - known_amt_sum).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        if rem_amt_dec < Decimal("-0.01"):
-            raise BatchValidationError(
-                f"Known items amount ({float(known_amt_sum):.2f}) exceeds total_amount ({float(total_amt_dec):.2f})."
-            )
-        if rem_amt_dec < Decimal("0.00"):
-            rem_amt_dec = Decimal("0.00")
-    elif args.remainder_unit_price is not None:
-        rem_amt_dec = (rem_qty_dec * Decimal(str(args.remainder_unit_price))).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
-    elif rem_qty_dec <= Decimal("1e-6"):
-        rem_amt_dec = Decimal("0.00")
-    else:
-        return {
-            "needs_clarification": True,
-            "missing": "total_amount_or_remainder_rate",
-            "date": target_date_str,
-            "customer_name": cust.name,
-            "computed_remainder_product": rem_prod.name,
-            "computed_remainder_quantity": float(rem_qty_dec),
-            "known_items_summary": [
-                {
-                    "product_name": info["product"].name,
-                    "quantity": float(info["qty"]),
-                    "total_price": float(info["amt"]),
-                }
-                for info in known_by_pid.values()
-            ],
-            "message": (
-                f"{rem_prod.name} বাকি আছে {float(rem_qty_dec):g} পিস, কিন্তু এর মোট টাকা বা প্রতি পিস দর উল্লেখ করা হয়নি। "
-                "অনুগ্রহ করে মোট বিক্রির টাকা অথবা বাকি ডিমের দর জানান।"
-            ),
+    resolved_known = [
+        {
+            "product": await resolve_product(db, ki.product, allow_farm=False),
+            "quantity": ki.quantity,
+            "total_price": ki.total_price,
+            "unit_price": ki.unit_price,
         }
+        for ki in args.known_items
+    ]
 
-    if rem_qty_dec <= Decimal("1e-6") and rem_amt_dec > Decimal("0.01"):
-        raise BatchValidationError(
-            f"Remaining quantity for '{rem_prod.name}' is 0, but remaining amount is {float(rem_amt_dec):.2f}."
+    try:
+        clarification, target_items = sale_service.prepare_cash_sale_remainder_targets(
+            customer=cust,
+            target_date_str=target_date_str,
+            total_quantity=args.total_quantity,
+            total_amount=args.total_amount,
+            known_items=resolved_known,
+            remainder_product=rem_prod,
+            remainder_unit_price=args.remainder_unit_price,
         )
+    except BadRequestException as exc:
+        raise BatchValidationError(exc.message, details=exc.details) from exc
 
-    # Assemble target day items (ordered: known items then remainder product)
-    target_items: List[Dict[str, Any]] = []
-    for pid, info in known_by_pid.items():
-        target_items.append({
-            "product_id": pid,
-            "product_name": info["product"].name,
-            "unit": info["product"].unit,
-            "target_qty": info["qty"],
-            "target_amt": info["amt"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
-        })
-    if rem_qty_dec > Decimal("1e-6"):
-        target_items.append({
-            "product_id": rem_prod.id,
-            "product_name": rem_prod.name,
-            "unit": rem_prod.unit,
-            "target_qty": rem_qty_dec,
-            "target_amt": rem_amt_dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
-        })
+    if clarification is not None:
+        return clarification
 
-    # Wrap non-dry-run execution in idempotency BEFORE checking `not delta_items` so retries after
-    # a committed call replay the original invoice instead of returning `already_up_to_date`.
     async def _compute_and_maybe_commit() -> Dict[str, Any]:
-        # Inspect already entered sales for this cash-sale customer on target_date
-        existing_by_pid: Dict[str, Dict[str, Any]] = {}
-        existing_sales = (
-            await db.execute(
-                select(Sale)
-                .options(selectinload(Sale.items).selectinload(SaleItem.product))
-                .where(
-                    Sale.customer_id == cust.id,
-                    Sale.sale_date >= day_start_utc,
-                    Sale.sale_date <= day_end_utc,
-                )
+        try:
+            return await sale_service.execute_cash_sale_remainder(
+                db,
+                user_id=ctx.user_id,
+                customer=cust,
+                target_date_str=target_date_str,
+                tx_dt=tx_dt,
+                day_start_utc=day_start_utc,
+                day_end_utc=day_end_utc,
+                target_items=target_items,
+                subtract_existing_today=args.subtract_existing_today,
+                dry_run=args.dry_run,
+                notes=args.notes,
             )
-        ).scalars().all()
-        for s in existing_sales:
-            for si in s.items:
-                p_name = si.product.name if si.product else si.product_id
-                if si.product_id not in existing_by_pid:
-                    existing_by_pid[si.product_id] = {
-                        "product_id": si.product_id,
-                        "product_name": p_name,
-                        "qty": Decimal("0"),
-                        "amt": Decimal("0.00"),
-                    }
-                existing_by_pid[si.product_id]["qty"] += Decimal(str(si.quantity or 0.0))
-                existing_by_pid[si.product_id]["amt"] += Decimal(str(si.total_price or 0.0))
-
-        delta_items: List[Dict[str, Any]] = []
-        for ti in target_items:
-            pid = ti["product_id"]
-            prev_qty = existing_by_pid.get(pid, {}).get("qty", Decimal("0"))
-            prev_amt = existing_by_pid.get(pid, {}).get("amt", Decimal("0.00")).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP
-            )
-
-            if args.subtract_existing_today:
-                new_qty = ti["target_qty"] - prev_qty
-                new_amt = (ti["target_amt"] - prev_amt).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            else:
-                new_qty = ti["target_qty"]
-                new_amt = ti["target_amt"]
-
-            if new_qty < Decimal("-1e-6") or new_amt < Decimal("-0.01"):
-                raise BatchValidationError(
-                    f"Existing today's cash sale for '{ti['product_name']}' ({float(prev_qty):g} pcs, {float(prev_amt):.2f}) "
-                    f"is already higher than requested day total ({float(ti['target_qty']):g} pcs, {float(ti['target_amt']):.2f}).",
-                    details={
-                        "product_name": ti["product_name"],
-                        "already_entered_qty": float(prev_qty),
-                        "already_entered_amount": float(prev_amt),
-                        "requested_total_qty": float(ti["target_qty"]),
-                        "requested_total_amount": float(ti["target_amt"]),
-                    },
-                )
-
-            if new_qty > Decimal("1e-6"):
-                safe_amt = max(Decimal("0.00"), new_amt)
-                unit_rate = (safe_amt / new_qty).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-                delta_items.append({
-                    "product_id": pid,
-                    "product_name": ti["product_name"],
-                    "unit": ti["unit"],
-                    "quantity": float(new_qty),
-                    "total_price": float(safe_amt),
-                    "computed_unit_price": float(unit_rate),
-                })
-
-        target_summary = [
-            {
-                "product_id": ti["product_id"],
-                "product_name": ti["product_name"],
-                "quantity": float(ti["target_qty"]),
-                "total_price": float(ti["target_amt"]),
-            }
-            for ti in target_items
-        ]
-        existing_summary = [
-            {
-                "product_id": v["product_id"],
-                "product_name": v["product_name"],
-                "quantity": float(v["qty"]),
-                "total_price": float(v["amt"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
-            }
-            for v in existing_by_pid.values()
-        ]
-
-        if not delta_items:
-            return {
-                "already_up_to_date": True,
-                "date": target_date_str,
-                "customer_id": cust.id,
-                "customer_name": cust.name,
-                "target_day_totals": target_summary,
-                "already_entered_today": existing_summary,
-                "new_items_added": [],
-                "message": "আজকের নগদ বিক্রি আগেই সম্পূর্ণ এন্ট্রি করা আছে, নতুন কোনো অবশিষ্ট পিস বাকি নেই।",
-            }
-
-        new_grand_total = sum(Decimal(str(it["total_price"])) for it in delta_items).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
-
-        if args.dry_run:
-            return {
-                "dry_run": True,
-                "ready_to_commit": True,
-                "date": target_date_str,
-                "customer_id": cust.id,
-                "customer_name": cust.name,
-                "subtract_existing_today": args.subtract_existing_today,
-                "target_day_totals": target_summary,
-                "already_entered_today": existing_summary,
-                "new_items_to_add": delta_items,
-                "new_sale_grand_total": float(new_grand_total),
-            }
-
-        sale_items = [
-            SaleItemCreate(
-                product_id=it["product_id"],
-                quantity=it["quantity"],
-                unit_price=0.0,
-                discount=0.0,
-                total_price=it["total_price"],
-                pricing_mode="total_price",
-            )
-            for it in delta_items
-        ]
-        note_text = args.notes
-        if not note_text:
-            note_text = (
-                "দৈনিক নগদ বিক্রি (পূর্বের এন্ট্রি বাদ দিয়ে অবশিষ্ট অংশ)"
-                if (args.subtract_existing_today and existing_summary)
-                else "দৈনিক নগদ বিক্রি"
-            )
-        sale = await sale_service.create_sale(
-            db,
-            ctx.user_id,
-            SaleCreate(
-                customer_id=cust.id,
-                sale_date=tx_dt,
-                discount_amount=0.0,
-                tax_amount=0.0,
-                paid_amount=float(new_grand_total),
-                notes=note_text,
-                items=sale_items,
-            ),
-        )
-        return {
-            "committed": True,
-            "date": target_date_str,
-            "customer_id": cust.id,
-            "customer_name": cust.name,
-            "subtract_existing_today": args.subtract_existing_today,
-            "target_day_totals": target_summary,
-            "already_entered_today": existing_summary,
-            "new_items_added": delta_items,
-            "sale": {
-                "id": sale.id,
-                "invoice_no": sale.invoice_no,
-                "grand_total": sale.grand_total,
-                "paid_amount": sale.paid_amount,
-                "due_amount": sale.due_amount,
-                "payment_status": sale.payment_status,
-                "sale_date": sale.sale_date.isoformat(),
-            },
-        }
+        except BadRequestException as exc:
+            raise BatchValidationError(exc.message, details=exc.details) from exc
 
     if args.dry_run:
         return await _compute_and_maybe_commit()

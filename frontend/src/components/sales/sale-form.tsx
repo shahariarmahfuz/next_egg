@@ -1,28 +1,32 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ShoppingCart,
   Search,
-  Plus,
   Trash2,
   Save,
   Printer,
   ArrowLeft,
   Loader2,
-  CheckCircle2,
-  DollarSign,
   UserCheck,
-  User,
   Package,
   AlertTriangle,
   ChevronsUpDown,
-  FileText,
 } from "lucide-react";
 import { customerService, productService, saleService } from "@/services/api";
-import { CustomerItem, ProductItem, SaleCreatePayload } from "@/types";
+import {
+  CashSaleRemainderPayload,
+  CustomerItem,
+  ProductItem,
+  SaleCreatePayload,
+} from "@/types";
+import {
+  CashSaleRemainderPanel,
+  KnownRemainderRow,
+} from "@/components/sales/cash-sale-remainder-panel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -66,8 +70,17 @@ export function SaleForm() {
   // Customer State
   const [customerSearch, setCustomerSearch] = useState("");
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerItem | null>(null);
-  const [isCashSale, setIsCashSale] = useState(false);
   const [openCustomerPopover, setOpenCustomerPopover] = useState(false);
+
+  // Special Cash Sale Remainder Mode (normally OFF)
+  const [isRemainderMode, setIsRemainderMode] = useState(false);
+  const [subtractExistingToday, setSubtractExistingToday] = useState(true);
+  const [remTotalQuantity, setRemTotalQuantity] = useState("");
+  const [remAmountMode, setRemAmountMode] = useState<"total_amount" | "remainder_unit_price">("total_amount");
+  const [remTotalAmount, setRemTotalAmount] = useState("");
+  const [remUnitPrice, setRemUnitPrice] = useState("");
+  const [remProduct, setRemProduct] = useState<ProductItem | null>(null);
+  const [remKnownItems, setRemKnownItems] = useState<KnownRemainderRow[]>([]);
 
   // Form Fields State
   const [saleDate, setSaleDate] = useState<string>(
@@ -98,8 +111,117 @@ export function SaleForm() {
   const { data: customerSearchData, isLoading: isCustomerLoading } = useQuery({
     queryKey: ["customers-search", debouncedCustomerQuery],
     queryFn: () => customerService.getCustomers({ search: debouncedCustomerQuery, size: 20 }),
-    enabled: !isCashSale,
+    enabled: true,
   });
+
+  // Fetch Cash Sale Remainder Context (default cash customer & today's existing entries) when ON
+  const { data: remainderContextRes, isLoading: isRemainderContextLoading } = useQuery({
+    queryKey: ["cash-sale-remainder-context", saleDate, selectedCustomer?.id || "default"],
+    queryFn: () =>
+      saleService.getCashSaleRemainderContext({
+        date: saleDate,
+        customer_id: selectedCustomer?.id,
+      }),
+    enabled: isRemainderMode,
+  });
+
+  const remainderContext = remainderContextRes?.data;
+
+  // Auto-select default cash sale customer (e.g. 'নগদ বিক্রি') when switching Remainder Mode ON without a customer
+  useEffect(() => {
+    if (isRemainderMode && !selectedCustomer && remainderContext?.customer) {
+      setSelectedCustomer(remainderContext.customer);
+    }
+  }, [isRemainderMode, selectedCustomer, remainderContext?.customer]);
+
+  // Build debounced dry-run preview request when Remainder Mode inputs are valid
+  const serializedRemainderPreviewReq = useMemo(() => {
+    if (!isRemainderMode || !remProduct) return "";
+    const qtyNum = Number(remTotalQuantity);
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) return "";
+    if (!selectedCustomer && !remainderContext?.customer) return "";
+
+    const validKnown: {
+      product_id: string;
+      quantity: number;
+      total_price?: number;
+      unit_price?: number;
+    }[] = [];
+
+    for (const row of remKnownItems) {
+      const hasAnyValue = Boolean(row.product || row.quantity.trim() || row.priceValue.trim());
+      if (!hasAnyValue) continue;
+      const rowQty = Number(row.quantity);
+      const rowPrice = Number(row.priceValue);
+      if (
+        !row.product ||
+        !Number.isFinite(rowQty) ||
+        rowQty <= 0 ||
+        row.priceValue.trim() === "" ||
+        !Number.isFinite(rowPrice) ||
+        rowPrice < 0
+      ) {
+        return "";
+      }
+      validKnown.push({
+        product_id: row.product.id,
+        quantity: rowQty,
+        total_price: row.priceMode === "total_price" ? rowPrice : undefined,
+        unit_price: row.priceMode === "unit_price" ? rowPrice : undefined,
+      });
+    }
+
+    const totalAmtTrim = remTotalAmount.trim();
+    const remRateTrim = remUnitPrice.trim();
+    const payload: CashSaleRemainderPayload = {
+      total_quantity: qtyNum,
+      total_amount:
+        remAmountMode === "total_amount" && totalAmtTrim !== "" && Number.isFinite(Number(totalAmtTrim))
+          ? Number(totalAmtTrim)
+          : undefined,
+      remainder_unit_price:
+        remAmountMode === "remainder_unit_price" && remRateTrim !== "" && Number.isFinite(Number(remRateTrim))
+          ? Number(remRateTrim)
+          : undefined,
+      known_items: validKnown,
+      remainder_product_id: remProduct.id,
+      customer_id: selectedCustomer?.id || remainderContext?.customer?.id,
+      date: saleDate,
+      subtract_existing_today: subtractExistingToday,
+      dry_run: true,
+    };
+    return JSON.stringify(payload);
+  }, [
+    isRemainderMode,
+    remProduct,
+    remTotalQuantity,
+    remAmountMode,
+    remTotalAmount,
+    remUnitPrice,
+    remKnownItems,
+    selectedCustomer,
+    remainderContext?.customer,
+    saleDate,
+    subtractExistingToday,
+  ]);
+
+  const debouncedRemainderReq = useDebounce(serializedRemainderPreviewReq, 250);
+
+  const {
+    data: remainderPreviewRes,
+    isFetching: isRemainderPreviewFetching,
+    error: remainderPreviewQueryError,
+  } = useQuery({
+    queryKey: ["cash-sale-remainder-preview", debouncedRemainderReq],
+    queryFn: () =>
+      saleService.submitCashSaleRemainder(JSON.parse(debouncedRemainderReq) as CashSaleRemainderPayload),
+    enabled: isRemainderMode && Boolean(debouncedRemainderReq),
+    retry: false,
+  });
+
+  const remainderPreview = remainderPreviewRes?.data || null;
+  const remainderPreviewError =
+    remainderPreviewQueryError instanceof Error ? remainderPreviewQueryError.message : null;
 
   // Fetch Products Search
   const { data: productSearchData, isLoading: isProductLoading } = useQuery({
@@ -234,15 +356,169 @@ export function SaleForm() {
       queryClient.invalidateQueries({ queryKey: ["customers"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] });
       queryClient.invalidateQueries({ queryKey: ["dashboardSummary"] });
+      queryClient.invalidateQueries({ queryKey: ["cash-book"] });
     },
   });
+
+  const cashRemainderMutation = useMutation({
+    mutationFn: (payload: CashSaleRemainderPayload) => saleService.submitCashSaleRemainder(payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["sales"] });
+      queryClient.invalidateQueries({ queryKey: ["sales-reports"] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
+      queryClient.invalidateQueries({ queryKey: ["customers"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboardSummary"] });
+      queryClient.invalidateQueries({ queryKey: ["cash-book"] });
+      queryClient.invalidateQueries({ queryKey: ["cash-sale-remainder-context"] });
+      queryClient.invalidateQueries({ queryKey: ["cash-sale-remainder-preview"] });
+    },
+  });
+
+  const handleAddKnownItem = () => {
+    setRemKnownItems((prev) => [
+      ...prev,
+      {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        product: null,
+        quantity: "",
+        priceMode: "total_price",
+        priceValue: "",
+      },
+    ]);
+  };
+
+  const handleUpdateKnownItem = (id: string, patch: Partial<KnownRemainderRow>) => {
+    setRemKnownItems((prev) => prev.map((row) => (row.id === id ? { ...row, ...patch } : row)));
+  };
+
+  const handleRemoveKnownItem = (id: string) => {
+    setRemKnownItems((prev) => prev.filter((row) => row.id !== id));
+  };
+
+  const handleRemainderSubmit = async (andPrint: boolean) => {
+    const activeCustomer = selectedCustomer || remainderContext?.customer || null;
+    if (!activeCustomer) {
+      setErrorMsg("Please select a Cash Sale customer (e.g. নগদ বিক্রি).");
+      return;
+    }
+    const qtyNum = Number(remTotalQuantity);
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+      setErrorMsg("Please enter a valid Total Day Quantity (> 0).");
+      return;
+    }
+    if (!remProduct) {
+      setErrorMsg("Please select the Remainder Product.");
+      return;
+    }
+
+    const parsedKnown: {
+      product_id: string;
+      quantity: number;
+      total_price?: number;
+      unit_price?: number;
+    }[] = [];
+    for (const row of remKnownItems) {
+      const hasAnyValue = Boolean(row.product || row.quantity.trim() || row.priceValue.trim());
+      if (!hasAnyValue) continue;
+      const rowQty = Number(row.quantity);
+      const rowPrice = Number(row.priceValue);
+      if (!row.product) {
+        setErrorMsg("Please select a product for every known item row or remove incomplete rows.");
+        return;
+      }
+      if (!Number.isFinite(rowQty) || rowQty <= 0) {
+        setErrorMsg(`Please enter a valid quantity (> 0) for '${row.product.name}'.`);
+        return;
+      }
+      if (row.priceValue.trim() === "" || !Number.isFinite(rowPrice) || rowPrice < 0) {
+        setErrorMsg(`Please enter a valid price for '${row.product.name}'.`);
+        return;
+      }
+      parsedKnown.push({
+        product_id: row.product.id,
+        quantity: rowQty,
+        total_price: row.priceMode === "total_price" ? rowPrice : undefined,
+        unit_price: row.priceMode === "unit_price" ? rowPrice : undefined,
+      });
+    }
+
+    if (remainderPreview?.already_up_to_date) {
+      const msg =
+        remainderPreview.message ||
+        "আজকের নগদ বিক্রি আগেই সম্পূর্ণ এন্ট্রি করা আছে, নতুন কোনো অবশিষ্ট পিস বাকি নেই।";
+      toast.info(msg);
+      return;
+    }
+
+    const totalAmtTrim = remTotalAmount.trim();
+    const remRateTrim = remUnitPrice.trim();
+    const payload: CashSaleRemainderPayload = {
+      total_quantity: qtyNum,
+      total_amount:
+        remAmountMode === "total_amount" && totalAmtTrim !== "" && Number.isFinite(Number(totalAmtTrim))
+          ? Number(totalAmtTrim)
+          : undefined,
+      remainder_unit_price:
+        remAmountMode === "remainder_unit_price" && remRateTrim !== "" && Number.isFinite(Number(remRateTrim))
+          ? Number(remRateTrim)
+          : undefined,
+      known_items: parsedKnown,
+      remainder_product_id: remProduct.id,
+      customer_id: activeCustomer.id,
+      date: saleDate,
+      subtract_existing_today: subtractExistingToday,
+      dry_run: false,
+      invoice_no: customInvoiceNo.trim() || undefined,
+      notes: notes.trim() || undefined,
+    };
+
+    setIsSubmitting(true);
+    try {
+      const res = await cashRemainderMutation.mutateAsync(payload);
+      const data = res?.data;
+      if (data?.needs_clarification || data?.already_up_to_date) {
+        const msg = data.message || "Please review the calculated remainder details.";
+        setErrorMsg(msg);
+        toast.info(msg);
+        return;
+      }
+
+      toast.success(
+        data?.sale?.invoice_no
+          ? `Cash sale remainder saved (${data.sale.invoice_no}).`
+          : "Cash sale remainder saved successfully."
+      );
+      if (andPrint && data?.sale?.id) {
+        router.push(`/sales/${data.sale.id}/print`);
+      } else {
+        setRemTotalQuantity("");
+        setRemTotalAmount("");
+        setRemUnitPrice("");
+        setRemKnownItems([]);
+        setNotes("");
+        setCustomInvoiceNo("");
+      }
+    } catch (err: any) {
+      const msg = err?.message || "Failed to save cash sale remainder.";
+      setErrorMsg(msg);
+      toast.error(msg);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   const handleSubmit = async (andPrint: boolean = false) => {
     setErrorMsg(null);
 
+    if (isRemainderMode) {
+      await handleRemainderSubmit(andPrint);
+      return;
+    }
+
     // Validations
-    if (!isCashSale && !selectedCustomer) {
-      setErrorMsg("Please select a registered customer or enable Cash / Walk-in sale mode.");
+    if (!selectedCustomer) {
+      setErrorMsg("Please select a registered customer.");
       return;
     }
 
@@ -305,19 +581,26 @@ export function SaleForm() {
   return (
     <div className="space-y-6 max-w-full w-full pb-12">
       {/* Header */}
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
-            <ShoppingCart className="h-6 w-6 text-primary" />
-            New Sales Order (POS)
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
+            <ShoppingCart className="h-5 w-5 sm:h-6 sm:w-6 text-primary shrink-0" />
+            <span>Add Sale</span>
           </h1>
-          <p className="text-xs text-muted-foreground">
-            Process sales transactions and issue invoices. Stock decreases automatically.
+          <p className="text-xs text-muted-foreground mt-0.5 truncate">
+            {isRemainderMode
+              ? "Auto-calculate remaining daily cash sales"
+              : "Create a new sales invoice"}
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => router.push("/sales")}>
-          <ArrowLeft className="mr-2 h-4 w-4" />
-          Cancel
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => router.push("/sales")}
+          className="shrink-0 h-9 text-xs"
+        >
+          <ArrowLeft className="mr-1.5 h-3.5 w-3.5" />
+          Back
         </Button>
       </div>
 
@@ -328,115 +611,128 @@ export function SaleForm() {
         </div>
       )}
 
-      {/* Main Grid: Left = Unified Sales Information & Items (Expanded), Right = Order Summary */}
+      {/* Main Grid: Left = Sale Details & Items (Expanded), Right = Order Summary */}
       <div className="grid grid-cols-1 lg:grid-cols-3 xl:grid-cols-4 gap-6 w-full">
         {/* Left Column (Span 2 on LG, Span 3 on XL) */}
         <div className="lg:col-span-2 xl:col-span-3 space-y-6 w-full">
-          {/* Unified "Sales Information" Card */}
+          {/* Unified "Sale Details" Card */}
           <Card className="glass-card w-full">
-            <CardHeader className="pb-3 border-b">
-              <CardTitle className="text-sm font-semibold flex items-center justify-between">
-                <span className="flex items-center gap-2">
-                  <ShoppingCart className="h-4 w-4 text-primary" /> Sales Information
-                </span>
-                <Button
-                  variant={isCashSale ? "default" : "outline"}
-                  size="sm"
-                  className="text-xs h-8"
+            <CardHeader className="py-3 px-4 border-b">
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle className="text-sm font-semibold flex items-center gap-2 shrink-0">
+                  <ShoppingCart className="h-4 w-4 text-primary shrink-0" />
+                  <span>Sale Details</span>
+                </CardTitle>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isRemainderMode}
+                  aria-label="Toggle Daily Remainder Mode"
                   onClick={() => {
-                    setIsCashSale(!isCashSale);
-                    setSelectedCustomer(null);
-                    setCustomerSearch("");
-                    setOpenCustomerPopover(false);
+                    const nextMode = !isRemainderMode;
+                    setIsRemainderMode(nextMode);
+                    setErrorMsg(null);
                   }}
+                  className={cn(
+                    "inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer shrink-0",
+                    isRemainderMode
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                      : "border-border bg-muted/40 text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+                  )}
                 >
-                  <DollarSign className="mr-1 h-3.5 w-3.5" />
-                  {isCashSale ? "Cash Sale Selected" : "Cash / Walk-in Sale"}
-                </Button>
-              </CardTitle>
+                  <span>Auto Remainder</span>
+                  <span
+                    className={cn(
+                      "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
+                      isRemainderMode ? "bg-emerald-600" : "bg-muted-foreground/30"
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        "inline-block h-3 w-3 rounded-full bg-white shadow-sm transition-transform",
+                        isRemainderMode ? "translate-x-3.5" : "translate-x-0.5"
+                      )}
+                    />
+                  </span>
+                </button>
+              </div>
             </CardHeader>
             <CardContent className="p-4 space-y-4">
-              {/* Row 1 (Full Width): Customer Selection */}
+              {/* Row 1 (Full Width): Customer */}
               <div className="space-y-1.5 w-full">
                 <label className="text-xs font-semibold text-foreground block">
-                  Customer Selection
+                  Customer
                 </label>
-                {isCashSale ? (
-                  <div className="p-3 rounded-xl bg-accent/50 border text-xs text-muted-foreground flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 text-emerald-500 shrink-0" />
-                    <span>Walk-in Cash Sale mode enabled. Sale registered under primary cash account.</span>
-                  </div>
-                ) : (
-                  <Popover open={openCustomerPopover} onOpenChange={setOpenCustomerPopover}>
-                    <PopoverTrigger asChild>
-                      {selectedCustomer ? (
-                        /* Entire customer card is clickable to reopen selector - NO "Change Customer" button */
-                        <div className="p-3 rounded-xl bg-primary/10 border border-primary/20 hover:bg-primary/15 cursor-pointer transition-colors flex items-center justify-between gap-3 text-xs w-full">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <UserCheck className="h-4 w-4 text-primary shrink-0" />
-                            <span className="font-bold text-foreground truncate">{selectedCustomer.name}</span>
-                          </div>
-                          <ChevronsUpDown className="h-4 w-4 shrink-0 text-muted-foreground opacity-70" />
+                <Popover open={openCustomerPopover} onOpenChange={setOpenCustomerPopover}>
+                  <PopoverTrigger asChild>
+                    {selectedCustomer ? (
+                      /* Entire customer card is clickable to reopen selector - NO "Change Customer" button */
+                      <div className="p-3 rounded-xl bg-primary/10 border border-primary/20 hover:bg-primary/15 cursor-pointer transition-colors flex items-center justify-between gap-3 text-xs w-full">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <UserCheck className="h-4 w-4 text-primary shrink-0" />
+                          <span className="font-bold text-foreground truncate">{selectedCustomer.name}</span>
                         </div>
-                      ) : (
-                        <Button
-                          variant="outline"
-                          role="combobox"
-                          aria-expanded={openCustomerPopover}
-                          className="w-full justify-between h-10 text-xs font-normal bg-background/50 border-input hover:bg-accent/50"
-                        >
-                          <span className="flex items-center gap-2 text-muted-foreground truncate">
-                            <Search className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                            Select or search customer (Name, Phone, Code)...
-                          </span>
-                          <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                        </Button>
-                      )}
-                    </PopoverTrigger>
-                    <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
-                      <Command shouldFilter={false}>
-                        <CommandInput
-                          placeholder="Search by customer name, code, or phone..."
-                          value={customerSearch}
-                          onValueChange={setCustomerSearch}
-                        />
-                        <CommandList>
-                          {isCustomerLoading ? (
-                            <div className="py-6 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              Searching customers...
-                            </div>
-                          ) : customerSuggestions.length === 0 ? (
-                            <CommandEmpty>No customers found.</CommandEmpty>
-                          ) : (
-                            <CommandGroup>
-                              {customerSuggestions.map((cust) => (
-                                <CommandItem
-                                  key={cust.id}
-                                  value={`${cust.name} ${cust.customer_code || ""} ${cust.phone || ""} ${cust.id}`}
-                                  onSelect={() => {
-                                    setSelectedCustomer(cust);
-                                    setOpenCustomerPopover(false);
-                                    setCustomerSearch("");
-                                  }}
-                                  className="py-2.5 px-3 hover:bg-accent/70 cursor-pointer text-xs"
-                                >
-                                  <span className="font-medium text-foreground">
-                                    {cust.name}{cust.phone ? ` (${cust.phone})` : ""}
-                                  </span>
-                                </CommandItem>
-                              ))}
-                            </CommandGroup>
-                          )}
-                        </CommandList>
-                      </Command>
-                    </PopoverContent>
-                  </Popover>
-                )}
+                        <ChevronsUpDown className="h-4 w-4 shrink-0 text-muted-foreground opacity-70" />
+                      </div>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        role="combobox"
+                        aria-expanded={openCustomerPopover}
+                        className="w-full justify-between h-10 text-xs font-normal bg-background/50 border-input hover:bg-accent/50"
+                      >
+                        <span className="flex items-center gap-2 text-muted-foreground truncate">
+                          <Search className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                          Select customer...
+                        </span>
+                        <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                      </Button>
+                    )}
+                  </PopoverTrigger>
+                  <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
+                    <Command shouldFilter={false}>
+                      <CommandInput
+                        placeholder="Search by name, code, or phone..."
+                        value={customerSearch}
+                        onValueChange={setCustomerSearch}
+                      />
+                      <CommandList>
+                        {isCustomerLoading ? (
+                          <div className="py-6 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            Searching customers...
+                          </div>
+                        ) : customerSuggestions.length === 0 ? (
+                          <CommandEmpty>No customers found.</CommandEmpty>
+                        ) : (
+                          <CommandGroup>
+                            {customerSuggestions.map((cust) => (
+                              <CommandItem
+                                key={cust.id}
+                                value={`${cust.name} ${cust.customer_code || ""} ${cust.phone || ""} ${cust.id}`}
+                                onSelect={() => {
+                                  setSelectedCustomer(cust);
+                                  setOpenCustomerPopover(false);
+                                  setCustomerSearch("");
+                                }}
+                                className="py-2.5 px-3 hover:bg-accent/70 cursor-pointer text-xs"
+                              >
+                                <span className="font-medium text-foreground">
+                                  {cust.name}{cust.phone ? ` (${cust.phone})` : ""}
+                                </span>
+                              </CommandItem>
+                            ))}
+                          </CommandGroup>
+                        )}
+                      </CommandList>
+                    </Command>
+                  </PopoverContent>
+                </Popover>
               </div>
 
-              {/* Row 2: Sale Date, Customer Contact Number, Customer Address */}
-              <div className={cn("grid grid-cols-1 gap-4", isCashSale ? "md:grid-cols-1" : "md:grid-cols-3")}>
+              {/* Row 2: Sale Date, Phone, Address */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {/* Sale Date */}
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-foreground block">
@@ -450,58 +746,52 @@ export function SaleForm() {
                   />
                 </div>
 
-                {/* Customer Contact Number */}
-                {!isCashSale && (
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-foreground block">
-                      Contact Number
-                    </label>
-                    <Input
-                      readOnly
-                      value={selectedCustomer?.phone || ""}
-                      placeholder="N/A"
-                      className="h-10 text-xs bg-muted/40 text-muted-foreground"
-                    />
-                  </div>
-                )}
+                {/* Phone */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground block">
+                    Phone
+                  </label>
+                  <Input
+                    readOnly
+                    value={selectedCustomer?.phone || ""}
+                    placeholder="N/A"
+                    className="h-10 text-xs bg-muted/40 text-muted-foreground"
+                  />
+                </div>
 
-                {/* Customer Address */}
-                {!isCashSale && (
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-foreground block">
-                      Customer Address
-                    </label>
-                    <Input
-                      readOnly
-                      value={selectedCustomer?.address || ""}
-                      placeholder="N/A"
-                      className="h-10 text-xs bg-muted/40 text-muted-foreground truncate"
-                    />
-                  </div>
-                )}
+                {/* Address */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground block">
+                    Address
+                  </label>
+                  <Input
+                    readOnly
+                    value={selectedCustomer?.address || ""}
+                    placeholder="N/A"
+                    className="h-10 text-xs bg-muted/40 text-muted-foreground truncate"
+                  />
+                </div>
               </div>
 
               {/* Row 3: Customer Code, Invoice Number */}
-              <div className={cn("grid grid-cols-1 gap-4", isCashSale ? "md:grid-cols-1" : "md:grid-cols-2")}>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {/* Customer Code */}
-                {!isCashSale && (
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-semibold text-foreground block">
-                      Customer Code
-                    </label>
-                    <Input
-                      readOnly
-                      value={selectedCustomer?.customer_code || ""}
-                      placeholder="N/A"
-                      className="h-10 text-xs bg-muted/40 text-muted-foreground"
-                    />
-                  </div>
-                )}
-
-                {/* Invoice Number */}
                 <div className="space-y-1.5">
                   <label className="text-xs font-semibold text-foreground block">
-                    Invoice Number <span className="text-muted-foreground font-normal">(Optional)</span>
+                    Customer Code
+                  </label>
+                  <Input
+                    readOnly
+                    value={selectedCustomer?.customer_code || ""}
+                    placeholder="N/A"
+                    className="h-10 text-xs bg-muted/40 text-muted-foreground"
+                  />
+                </div>
+
+                {/* Invoice # */}
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground block">
+                    Invoice # <span className="text-muted-foreground font-normal">(Optional)</span>
                   </label>
                   <Input
                     type="text"
@@ -513,10 +803,11 @@ export function SaleForm() {
                 </div>
               </div>
 
-              {/* Row 4: Simplified Single-line Product Search */}
-              <div className="space-y-1.5 pt-2 border-t w-full">
+              {!isRemainderMode && (
+                /* Row 4: Product Search */
+                <div className="space-y-1.5 pt-2 border-t w-full">
                 <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-                  <Package className="h-3.5 w-3.5 text-primary" /> Product Search & Add to Invoice
+                  <Package className="h-3.5 w-3.5 text-primary" /> Add Product
                 </label>
                 <Popover open={openProductPopover} onOpenChange={setOpenProductPopover}>
                   <PopoverTrigger asChild>
@@ -528,7 +819,7 @@ export function SaleForm() {
                     >
                       <span className="flex items-center gap-2 text-muted-foreground truncate">
                         <Search className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                        Scan barcode or search product (Name, Code, Barcode)...
+                        Search product...
                       </span>
                       <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
                     </Button>
@@ -583,12 +874,42 @@ export function SaleForm() {
                     </Command>
                   </PopoverContent>
                 </Popover>
-              </div>
+                </div>
+              )}
             </CardContent>
           </Card>
 
-          {/* Invoice Line Items Table */}
-          <Card className="glass-card overflow-hidden w-full">
+          {isRemainderMode ? (
+            <CashSaleRemainderPanel
+              saleDate={saleDate}
+              selectedCustomer={selectedCustomer}
+              contextLoading={isRemainderContextLoading}
+              alreadyEnteredToday={
+                remainderPreview?.already_entered_today ?? remainderContext?.already_entered_today ?? []
+              }
+              subtractExistingToday={subtractExistingToday}
+              onSubtractExistingTodayChange={setSubtractExistingToday}
+              totalQuantity={remTotalQuantity}
+              onTotalQuantityChange={setRemTotalQuantity}
+              amountMode={remAmountMode}
+              onAmountModeChange={setRemAmountMode}
+              totalAmount={remTotalAmount}
+              onTotalAmountChange={setRemTotalAmount}
+              remainderUnitPrice={remUnitPrice}
+              onRemainderUnitPriceChange={setRemUnitPrice}
+              remainderProduct={remProduct}
+              onRemainderProductChange={setRemProduct}
+              knownItems={remKnownItems}
+              onAddKnownItem={handleAddKnownItem}
+              onUpdateKnownItem={handleUpdateKnownItem}
+              onRemoveKnownItem={handleRemoveKnownItem}
+              preview={remainderPreview}
+              previewLoading={isRemainderPreviewFetching}
+              previewError={remainderPreviewError}
+            />
+          ) : (
+            /* Invoice Line Items Table */
+            <Card className="glass-card overflow-hidden w-full">
             <CardHeader className="pb-3 border-b">
               <div className="flex justify-between items-center">
                 <CardTitle className="text-sm font-semibold">Invoice Items ({lineItems.length})</CardTitle>
@@ -615,7 +936,7 @@ export function SaleForm() {
                   {lineItems.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="p-8 text-center text-muted-foreground">
-                        No items added to invoice yet. Search and select products above to populate order.
+                        No items added yet. Search and select a product above.
                       </td>
                     </tr>
                   ) : (
@@ -683,7 +1004,7 @@ export function SaleForm() {
             <div className="sm:hidden w-full">
               {lineItems.length === 0 ? (
                 <div className="p-6 text-center text-xs text-muted-foreground">
-                  No items added to invoice yet. Search and select products above to populate order.
+                  No items added yet. Search and select a product above.
                 </div>
               ) : (
                 <div className="divide-y divide-border">
@@ -771,6 +1092,7 @@ export function SaleForm() {
               )}
             </div>
           </Card>
+          )}
         </div>
 
         {/* Right Column: Order Financial Summary (Span 1) */}
@@ -779,73 +1101,137 @@ export function SaleForm() {
             <CardHeader className="pb-3 border-b">
               <CardTitle className="text-sm font-semibold flex items-center justify-between">
                 <span>Order Summary</span>
-                <Badge variant="outline" className="text-[10px] font-semibold uppercase">
-                  {isCashSale ? "Cash" : "Credit"}
+                <Badge
+                  variant="outline"
+                  className={cn(
+                    "text-[10px] font-semibold uppercase",
+                    isRemainderMode && "border-emerald-500/40 text-emerald-600 dark:text-emerald-400"
+                  )}
+                >
+                  {isRemainderMode ? "Auto Remainder" : "Standard"}
                 </Badge>
               </CardTitle>
             </CardHeader>
             <CardContent className="p-4 space-y-4 text-xs">
-              {/* Financial Calculation Breakdown */}
-              <div className="space-y-2 border-b pb-3">
-                <div className="flex justify-between text-muted-foreground">
-                  <span>Items Subtotal:</span>
-                  <span className="font-semibold text-foreground">{formatCurrency(subtotal)}</span>
-                </div>
+              {isRemainderMode ? (
+                <>
+                  {(() => {
+                    const targetTotal = (remainderPreview?.target_day_totals || []).reduce(
+                      (acc, item) => acc + item.total_price,
+                      0
+                    );
+                    const matchedIds = new Set(
+                      (remainderPreview?.target_day_totals || []).map((item) => item.product_id)
+                    );
+                    const enteredMatchedTotal = subtractExistingToday
+                      ? (remainderPreview?.already_entered_today || [])
+                          .filter((item) => matchedIds.has(item.product_id))
+                          .reduce((acc, item) => acc + item.total_price, 0)
+                      : 0;
+                    const remainderNewTotal = remainderPreview?.new_sale_grand_total ?? 0;
 
-                <div className="flex justify-between items-center">
-                  <span className="text-muted-foreground">Order Discount ($):</span>
-                  <Input
-                    type="number"
-                    step="any"
-                    min="0"
-                    value={orderDiscount}
-                    onChange={(e) => setOrderDiscount(parseFloat(e.target.value) || 0)}
-                    className="h-7 text-xs font-bold w-28 text-right"
-                  />
-                </div>
+                    return (
+                      <>
+                        <div className="space-y-2 border-b pb-3">
+                          <div className="flex justify-between text-muted-foreground">
+                            <span>Day Target Total:</span>
+                            <span className="font-semibold text-foreground">{formatCurrency(targetTotal)}</span>
+                          </div>
+                          {subtractExistingToday && (
+                            <div className="flex justify-between text-muted-foreground">
+                              <span>Already Entered (-):</span>
+                              <span className="font-semibold text-foreground">
+                                {formatCurrency(enteredMatchedTotal)}
+                              </span>
+                            </div>
+                          )}
+                          <div className="flex justify-between pt-2 text-sm font-extrabold border-t text-foreground">
+                            <span>Remaining Invoice Total:</span>
+                            <span className="text-primary">{formatCurrency(remainderNewTotal)}</span>
+                          </div>
+                        </div>
 
-                <div className="flex justify-between items-center">
-                  <span className="text-muted-foreground">Tax Amount ($):</span>
-                  <Input
-                    type="number"
-                    step="any"
-                    min="0"
-                    value={taxAmount}
-                    onChange={(e) => setTaxAmount(parseFloat(e.target.value) || 0)}
-                    className="h-7 text-xs font-bold w-28 text-right"
-                  />
-                </div>
+                        <div className="space-y-2 border-b pb-3">
+                          <div className="flex justify-between text-xs font-semibold">
+                            <span className="text-foreground">Paid Amount (100% Cash):</span>
+                            <span className="font-extrabold text-emerald-500">
+                              {formatCurrency(remainderNewTotal)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between text-xs font-semibold">
+                            <span className="text-muted-foreground">Outstanding Due:</span>
+                            <span className="text-emerald-500">{formatCurrency(0)}</span>
+                          </div>
+                        </div>
+                      </>
+                    );
+                  })()}
+                </>
+              ) : (
+                <>
+                  {/* Financial Calculation Breakdown */}
+                  <div className="space-y-2 border-b pb-3">
+                    <div className="flex justify-between text-muted-foreground">
+                      <span>Items Subtotal:</span>
+                      <span className="font-semibold text-foreground">{formatCurrency(subtotal)}</span>
+                    </div>
 
-                <div className="flex justify-between pt-2 text-sm font-extrabold border-t text-foreground">
-                  <span>Grand Total:</span>
-                  <span className="text-primary">{formatCurrency(grandTotal)}</span>
-                </div>
-              </div>
+                    <div className="flex justify-between items-center">
+                      <span className="text-muted-foreground">Order Discount ($):</span>
+                      <Input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={orderDiscount}
+                        onChange={(e) => setOrderDiscount(parseFloat(e.target.value) || 0)}
+                        className="h-7 text-xs font-bold w-28 text-right"
+                      />
+                    </div>
 
-              {/* Payment Input */}
-              <div className="space-y-3 border-b pb-3">
-                <div className="flex justify-between items-center">
-                  <span className="font-semibold text-foreground">Paid Amount ($):</span>
-                  <Input
-                    type="number"
-                    step="any"
-                    min="0"
-                    value={paidAmount}
-                    onChange={(e) => setPaidAmount(parseFloat(e.target.value) || 0)}
-                    className="h-8 text-sm font-extrabold w-32 text-right text-emerald-500"
-                  />
-                </div>
+                    <div className="flex justify-between items-center">
+                      <span className="text-muted-foreground">Tax Amount ($):</span>
+                      <Input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={taxAmount}
+                        onChange={(e) => setTaxAmount(parseFloat(e.target.value) || 0)}
+                        className="h-7 text-xs font-bold w-28 text-right"
+                      />
+                    </div>
 
-                <div className="flex justify-between text-xs font-semibold">
-                  <span className="text-muted-foreground">Outstanding Due:</span>
-                  <span className={dueAmount > 0 ? "text-amber-500 font-bold" : "text-emerald-500"}>
-                    {formatCurrency(dueAmount)}
-                  </span>
-                </div>
-              </div>
+                    <div className="flex justify-between pt-2 text-sm font-extrabold border-t text-foreground">
+                      <span>Grand Total:</span>
+                      <span className="text-primary">{formatCurrency(grandTotal)}</span>
+                    </div>
+                  </div>
+
+                  {/* Payment Input */}
+                  <div className="space-y-3 border-b pb-3">
+                    <div className="flex justify-between items-center">
+                      <span className="font-semibold text-foreground">Paid Amount ($):</span>
+                      <Input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={paidAmount}
+                        onChange={(e) => setPaidAmount(parseFloat(e.target.value) || 0)}
+                        className="h-8 text-sm font-extrabold w-32 text-right text-emerald-500"
+                      />
+                    </div>
+
+                    <div className="flex justify-between text-xs font-semibold">
+                      <span className="text-muted-foreground">Outstanding Due:</span>
+                      <span className={dueAmount > 0 ? "text-amber-500 font-bold" : "text-emerald-500"}>
+                        {formatCurrency(dueAmount)}
+                      </span>
+                    </div>
+                  </div>
+                </>
+              )}
 
               {/* Customer Account Impact */}
-              {!isCashSale && selectedCustomer && (
+              {selectedCustomer && (
                 <div className="p-3 rounded-xl bg-accent/40 border space-y-1 text-[11px]">
                   <div className="flex justify-between text-muted-foreground">
                     <span>Existing Balance:</span>
@@ -853,9 +1239,14 @@ export function SaleForm() {
                   </div>
                   <div className="flex justify-between font-bold border-t pt-1 text-foreground">
                     <span>New Account Due:</span>
-                    <span className={projectedCustomerDue > 0 ? "text-amber-500" : "text-emerald-500"}>
-                      {formatCurrency(projectedCustomerDue)}
-                    </span>
+                    {(() => {
+                      const effDue = isRemainderMode ? selectedCustomer.current_balance : projectedCustomerDue;
+                      return (
+                        <span className={effDue > 0 ? "text-amber-500" : "text-emerald-500"}>
+                          {formatCurrency(effDue)}
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
               )}

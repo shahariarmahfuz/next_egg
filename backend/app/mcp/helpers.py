@@ -1,5 +1,4 @@
 import copy
-import unicodedata
 import zoneinfo
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple, Union
@@ -7,47 +6,16 @@ from typing import Any, Dict, Optional, Tuple, Union
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.datetime_utils import get_business_tz, normalize_date_range
+from app.core.text_utils import (
+    normalize_bengali_digits,
+    normalize_bengali_text,
+    strip_bengali_diacritics_for_fuzzy,
+)
 from app.exceptions.custom import BadRequestException
 from app.services.setting_service import setting_service
 
-_BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
-_ZW_CHARS = ("\u200b", "\u200c", "\u200d", "\ufeff")
-
 _TODAY_TOKENS = {"today", "আজ", "আজকে", "আজকের", "aj", "ajke"}
 _YESTERDAY_TOKENS = {"yesterday", "গতকাল", "গতকালকে", "গতকালকের", "কাল", "gotokal"}
-
-
-def normalize_bengali_digits(value: str) -> str:
-    """Convert Bengali digits (০-৯) to ASCII digits (0-9)."""
-    if not value:
-        return ""
-    return value.translate(_BN_DIGITS)
-
-
-def normalize_bengali_text(value: Optional[str]) -> str:
-    """Apply Unicode NFC normalization, remove zero-width chars, and collapse whitespace."""
-    if not value:
-        return ""
-    text = unicodedata.normalize("NFC", str(value))
-    for ch in _ZW_CHARS:
-        text = text.replace(ch, "")
-    return " ".join(text.split()).strip()
-
-
-def strip_bengali_diacritics_for_fuzzy(value: Optional[str]) -> str:
-    """
-    Normalize Bengali/English text for secondary fuzzy matching when exact/ILIKE fails:
-    - NFC normalization (e.g. ড+় -> ড়)
-    - Convert Bengali digits to ASCII
-    - Remove chandrabindu (ঁ, \u0981) so 'হাস' matches 'হাঁস'
-    - Lowercase and collapse spaces
-    """
-    text = normalize_bengali_text(value)
-    if not text:
-        return ""
-    text = normalize_bengali_digits(text)
-    text = text.replace("\u0981", "")
-    return " ".join(text.lower().split()).strip()
 
 
 def format_clean_amount(value: float) -> str:

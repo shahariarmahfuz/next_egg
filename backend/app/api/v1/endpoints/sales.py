@@ -8,13 +8,20 @@ from app.dependencies.db import get_db
 from app.dependencies.permissions import RequirePermission
 from app.models.user import User
 from app.schemas.common import PaginatedResponse, ResponseModel
+from app.core.datetime_utils import normalize_date_range, resolve_calendar_date_bounds
+from app.exceptions.custom import NotFoundException
+from app.repositories.customer_repository import customer_repository
+from app.repositories.product_repository import product_repository
+from app.schemas.customer import CustomerResponse
 from app.schemas.sale import (
+    CashSaleRemainderContextResponse,
+    CashSaleRemainderRequest,
+    CashSaleRemainderResponse,
     SaleCreate,
     SaleReportSummary,
     SaleResponse,
     SaleUpdate,
 )
-from app.core.datetime_utils import normalize_date_range
 from app.services.sale_service import sale_service
 from app.services.setting_service import setting_service
 
@@ -121,6 +128,121 @@ async def get_sales_reports(
         success=True,
         message="Sales report summary generated",
         data=SaleReportSummary(**summary),
+    )
+
+
+@router.get("/cash-remainder/context", response_model=ResponseModel[CashSaleRemainderContextResponse])
+async def get_cash_sale_remainder_context(
+    date: Optional[str] = Query(None, description="Business date (YYYY-MM-DD; defaults to today)"),
+    customer_id: Optional[str] = Query(None, description="Explicit customer UUID; auto-resolves default cash customer if omitted"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(RequirePermission("sales.create")),
+):
+    """Return the default/selected cash-sale customer and already-entered sales for the target date."""
+    settings = await setting_service.get_business_settings(db)
+    target_date_str, day_start_utc, day_end_utc, _ = resolve_calendar_date_bounds(settings.timezone, date)
+
+    customer = None
+    if customer_id and customer_id.strip():
+        customer = await customer_repository.get_by_id(db, id=customer_id.strip())
+        if not customer:
+            raise NotFoundException(f"Customer with ID '{customer_id}' not found.")
+    else:
+        _, matches, _ = await sale_service.find_default_cash_sale_customer_matches(db)
+        if len(matches) == 1:
+            customer = matches[0]
+
+    already_entered = []
+    if customer is not None:
+        _, already_entered = await sale_service.get_customer_day_sales_summary(
+            db,
+            customer_id=customer.id,
+            day_start_utc=day_start_utc,
+            day_end_utc=day_end_utc,
+        )
+
+    return ResponseModel[CashSaleRemainderContextResponse](
+        success=True,
+        message="Cash sale remainder context retrieved",
+        data=CashSaleRemainderContextResponse(
+            date=target_date_str,
+            customer=CustomerResponse.model_validate(customer) if customer else None,
+            already_entered_today=already_entered,
+        ),
+    )
+
+
+@router.post("/cash-remainder", response_model=ResponseModel[CashSaleRemainderResponse])
+async def create_or_preview_cash_sale_remainder(
+    payload: CashSaleRemainderRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(RequirePermission("sales.create")),
+):
+    """
+    Preview (`dry_run=true`) or commit (`dry_run=false`) a 100%-paid cash sale remainder invoice,
+    calculating remainder product quantities/amounts and subtracting earlier same-day entries.
+    """
+    settings = await setting_service.get_business_settings(db)
+    target_date_str, day_start_utc, day_end_utc, tx_dt = resolve_calendar_date_bounds(
+        settings.timezone, payload.date
+    )
+
+    customer = await sale_service.resolve_cash_sale_customer_by_id_or_default(db, payload.customer_id)
+    remainder_product = await product_repository.get_by_id(db, id=payload.remainder_product_id)
+    if not remainder_product:
+        raise NotFoundException(f"Product with ID '{payload.remainder_product_id}' not found.")
+
+    resolved_known = []
+    for ki in payload.known_items:
+        prod = await product_repository.get_by_id(db, id=ki.product_id)
+        if not prod:
+            raise NotFoundException(f"Product with ID '{ki.product_id}' not found.")
+        resolved_known.append(
+            {
+                "product": prod,
+                "quantity": ki.quantity,
+                "total_price": ki.total_price,
+                "unit_price": ki.unit_price,
+            }
+        )
+
+    clarification, target_items = sale_service.prepare_cash_sale_remainder_targets(
+        customer=customer,
+        target_date_str=target_date_str,
+        total_quantity=payload.total_quantity,
+        total_amount=payload.total_amount,
+        known_items=resolved_known,
+        remainder_product=remainder_product,
+        remainder_unit_price=payload.remainder_unit_price,
+    )
+    if clarification is not None:
+        return ResponseModel[CashSaleRemainderResponse](
+            success=True,
+            message=clarification.get("message") or "Additional pricing detail needed",
+            data=CashSaleRemainderResponse(**clarification),
+        )
+
+    result = await sale_service.execute_cash_sale_remainder(
+        db,
+        user_id=current_user.id,
+        customer=customer,
+        target_date_str=target_date_str,
+        tx_dt=tx_dt,
+        day_start_utc=day_start_utc,
+        day_end_utc=day_end_utc,
+        target_items=target_items,
+        subtract_existing_today=payload.subtract_existing_today,
+        dry_run=payload.dry_run,
+        invoice_no=payload.invoice_no,
+        notes=payload.notes,
+    )
+    return ResponseModel[CashSaleRemainderResponse](
+        success=True,
+        message=(
+            result.get("message")
+            or ("Cash sale remainder preview calculated" if payload.dry_run else "Cash sale remainder invoice created successfully")
+        ),
+        data=CashSaleRemainderResponse(**result),
     )
 
 

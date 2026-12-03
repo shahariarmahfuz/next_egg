@@ -13,6 +13,7 @@ from app.models.farm import Farm
 from app.models.product import Product
 from app.models.supplier import Supplier
 from app.services.expense_service import expense_service
+from app.services.sale_service import sale_service
 
 
 class EntityResolutionError(Exception):
@@ -317,50 +318,17 @@ async def resolve_cash_sale_customer(
     if cleaned:
         return await resolve_customer(db, cleaned, require_active=True)
 
-    all_active = (
-        await db.execute(select(Customer).where(Customer.status == "active"))
-    ).scalars().all()
-
-    default_aliases = [
-        "নগদ বিক্রি",
-        "নগদ বিক্রয়",
-        "নগদ বিক্রয়",
-        "cash sale",
-        "nagad bikri",
-        "walk-in cash",
-        "walk in cash",
-    ]
-    alias_fuzzy = [strip_bengali_diacritics_for_fuzzy(a) for a in default_aliases]
-
-    for target_f in alias_fuzzy:
-        exact = [
-            c for c in all_active if strip_bengali_diacritics_for_fuzzy(c.name) == target_f
-        ]
-        if len(exact) == 1:
-            return exact[0]
-        if len(exact) > 1:
-            raise EntityResolutionError(
-                kind="ambiguous",
-                entity_type="customer",
-                query="নগদ বিক্রি",
-                message="Multiple active cash-sale customers matched. Pass exact 'customer'.",
-                candidates=[_customer_candidate(c) for c in exact[:10]],
-            )
-
-    for target_f in alias_fuzzy:
-        partial = [
-            c for c in all_active if target_f in strip_bengali_diacritics_for_fuzzy(c.name)
-        ]
-        if len(partial) == 1:
-            return partial[0]
-        if len(partial) > 1:
-            raise EntityResolutionError(
-                kind="ambiguous",
-                entity_type="customer",
-                query="নগদ বিক্রি",
-                message="Multiple active cash-sale customers matched. Pass exact 'customer'.",
-                candidates=[_customer_candidate(c) for c in partial[:10]],
-            )
+    _, matches, all_active = await sale_service.find_default_cash_sale_customer_matches(db)
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise EntityResolutionError(
+            kind="ambiguous",
+            entity_type="customer",
+            query="নগদ বিক্রি",
+            message="Multiple active cash-sale customers matched. Pass exact 'customer'.",
+            candidates=[_customer_candidate(c) for c in matches[:10]],
+        )
 
     raise EntityResolutionError(
         kind="not_found",

@@ -89,3 +89,79 @@ export interface SaleReportSummaryData {
   net_units_sold?: number;
 }
 
+export interface CashSaleKnownItemPayload {
+  product_id: string;
+  quantity: number;
+  total_price?: number;
+  unit_price?: number;
+}
+
+export interface CashSaleRemainderPayload {
+  total_quantity: number;
+  total_amount?: number;
+  known_items: CashSaleKnownItemPayload[];
+  remainder_product_id: string;
+  remainder_unit_price?: number;
+  customer_id?: string;
+  date?: string;
+  subtract_existing_today: boolean;
+  dry_run: boolean;
+  invoice_no?: string;
+  notes?: string | null;
+}
+
+export interface CashSaleRemainderLineSummary {
+  product_id: string;
+  product_name: string;
+  quantity: number;
+  total_price: number;
+}
+
+export interface CashSaleRemainderDeltaItem {
+  product_id: string;
+  product_name: string;
+  unit: string;
+  quantity: number;
+  total_price: number;
+  computed_unit_price: number;
+}
+
+export interface CashSaleRemainderSaleSummary {
+  id: string;
+  invoice_no: string;
+  grand_total: number;
+  paid_amount: number;
+  due_amount: number;
+  payment_status: string;
+  sale_date: string;
+}
+
+export interface CashSaleRemainderContextData {
+  date: string;
+  customer?: CustomerItem | null;
+  already_entered_today: CashSaleRemainderLineSummary[];
+}
+
+export interface CashSaleRemainderResponseData {
+  needs_clarification: boolean;
+  already_up_to_date: boolean;
+  dry_run: boolean;
+  committed: boolean;
+  ready_to_commit: boolean;
+  missing?: string | null;
+  date: string;
+  customer_id: string;
+  customer_name: string;
+  subtract_existing_today: boolean;
+  computed_remainder_product?: string | null;
+  computed_remainder_quantity?: number | null;
+  known_items_summary: CashSaleRemainderLineSummary[];
+  target_day_totals: CashSaleRemainderLineSummary[];
+  already_entered_today: CashSaleRemainderLineSummary[];
+  new_items_to_add: CashSaleRemainderDeltaItem[];
+  new_items_added: CashSaleRemainderDeltaItem[];
+  new_sale_grand_total?: number | null;
+  sale?: CashSaleRemainderSaleSummary | null;
+  message?: string | null;
+}
+
