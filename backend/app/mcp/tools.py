@@ -1277,190 +1277,14 @@ async def _h_get_collection_cash_out_status(
     target_date_str, day_start_utc, day_end_utc, _ = await resolve_date_bounds_utc(
         db, date_str=args.date or "today"
     )
-
-    cols = (
-        await db.execute(
-            select(CustomerCollection)
-            .options(selectinload(CustomerCollection.customer))
-            .where(
-                CustomerCollection.collection_date >= day_start_utc,
-                CustomerCollection.collection_date <= day_end_utc,
-            )
-            .order_by(CustomerCollection.collection_date.asc())
-        )
-    ).scalars().all()
-
-    cash_outs = (
-        await db.execute(
-            select(CashOut)
-            .where(
-                CashOut.cash_out_date >= day_start_utc,
-                CashOut.cash_out_date <= day_end_utc,
-            )
-            .order_by(CashOut.cash_out_date.asc())
-        )
-    ).scalars().all()
-
-    # Group collections by customer
-    by_cust: Dict[str, Dict[str, Any]] = {}
-    for c in cols:
-        cid = c.customer_id
-        if cid not in by_cust:
-            by_cust[cid] = {
-                "customer_id": cid,
-                "customer_name": c.customer.name if c.customer else cid,
-                "physical_page_number": c.customer.physical_page_number if c.customer else None,
-                "collected_dec": Decimal("0.00"),
-                "cash_collected_dec": Decimal("0.00"),
-                "non_cash_collected_dec": Decimal("0.00"),
-                "collections": [],
-                "cashed_out_dec": Decimal("0.00"),
-                "cash_outs": [],
-            }
-        amt_dec = Decimal(str(c.amount or 0.0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        by_cust[cid]["collected_dec"] += amt_dec
-        if (c.payment_method or "cash").strip().lower() == "cash":
-            by_cust[cid]["cash_collected_dec"] += amt_dec
-        else:
-            by_cust[cid]["non_cash_collected_dec"] += amt_dec
-        by_cust[cid]["collections"].append({
-            "collection_no": c.collection_no,
-            "amount": float(amt_dec),
-            "payment_method": c.payment_method,
-        })
-
-    # Inspect MCP ActivityLog links for explicit cash_out_id -> customer_id attribution
-    co_ids = {co.id for co in cash_outs}
-    audit_links: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
-    if co_ids:
-        log_rows = (
-            await db.execute(
-                select(ActivityLog)
-                .where(ActivityLog.action == "mcp.create_cash_out")
-                .order_by(ActivityLog.created_at.desc())
-                .limit(500)
-            )
-        ).scalars().all()
-        for row in log_rows:
-            if not row.payload:
-                continue
-            try:
-                pl = json.loads(row.payload)
-            except Exception:
-                continue
-            cid_co = pl.get("cash_out_id")
-            if cid_co in co_ids and cid_co not in audit_links:
-                audit_links[cid_co] = (pl.get("source_type"), pl.get("customer_id"))
-
-    # Prepare normalized name matcher (longest name first) across collected customers
-    collected_name_matchers = sorted(
-        [
-            (cid, strip_bengali_diacritics_for_fuzzy(info["customer_name"]))
-            for cid, info in by_cust.items()
-            if len(strip_bengali_diacritics_for_fuzzy(info["customer_name"])) >= 2
-        ],
-        key=lambda x: len(x[1]),
-        reverse=True,
+    assert target_date_str is not None
+    assert day_start_utc is not None and day_end_utc is not None
+    return await cash_out_service.get_smart_cash_out_status(
+        db,
+        target_date_str=target_date_str,
+        day_start_utc=day_start_utc,
+        day_end_utc=day_end_utc,
     )
-
-    other_cash_outs: List[Dict[str, Any]] = []
-    total_all_co_dec = Decimal("0.00")
-
-    for co in cash_outs:
-        co_amt = Decimal(str(co.amount or 0.0)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        total_all_co_dec += co_amt
-
-        matched_cid: Optional[str] = None
-        match_method = "unmatched"
-        link_info = audit_links.get(co.id)
-        if link_info:
-            src_type, linked_cid = link_info
-            if src_type == "customer_collection" and linked_cid in by_cust:
-                matched_cid = linked_cid
-                match_method = "audit_link"
-            elif src_type == "cash_sale":
-                match_method = "cash_sale"
-
-        if matched_cid is None and match_method == "unmatched":
-            haystack = strip_bengali_diacritics_for_fuzzy(f"{co.reason or ''} {co.notes or ''}")
-            for cid, norm_name in collected_name_matchers:
-                if norm_name in haystack:
-                    matched_cid = cid
-                    match_method = "reason_match"
-                    break
-
-        if matched_cid is not None:
-            by_cust[matched_cid]["cashed_out_dec"] += co_amt
-            by_cust[matched_cid]["cash_outs"].append({
-                "cash_out_no": co.cash_out_no,
-                "amount": float(co_amt),
-                "reason": co.reason,
-                "match_method": match_method,
-            })
-        else:
-            other_cash_outs.append({
-                "id": co.id,
-                "cash_out_no": co.cash_out_no,
-                "amount": float(co_amt),
-                "reason": co.reason,
-                "notes": co.notes,
-                "source_type": "cash_sale" if match_method == "cash_sale" else "other",
-            })
-
-    cashed_out: List[Dict[str, Any]] = []
-    partially_cashed_out: List[Dict[str, Any]] = []
-    not_cashed_out: List[Dict[str, Any]] = []
-
-    total_collected_dec = Decimal("0.00")
-    total_cashed_from_col_dec = Decimal("0.00")
-    total_pending_dec = Decimal("0.00")
-
-    for info in by_cust.values():
-        col_d = info["collected_dec"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        co_d = info["cashed_out_dec"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        pending_d = max(Decimal("0.00"), (col_d - co_d)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-
-        total_collected_dec += col_d
-        total_cashed_from_col_dec += co_d
-        total_pending_dec += pending_d
-
-        row = {
-            "customer_id": info["customer_id"],
-            "customer_name": info["customer_name"],
-            "physical_page_number": info["physical_page_number"],
-            "collected_amount": float(col_d),
-            "cash_collected": float(info["cash_collected_dec"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
-            "non_cash_collected": float(info["non_cash_collected_dec"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
-            "cashed_out_amount": float(co_d),
-            "pending_amount": float(pending_d),
-            "collections": info["collections"],
-            "cash_outs": info["cash_outs"],
-        }
-
-        if co_d <= Decimal("0.00"):
-            not_cashed_out.append(row)
-        elif pending_d <= Decimal("0.01"):
-            cashed_out.append(row)
-        else:
-            partially_cashed_out.append(row)
-
-    return {
-        "date": target_date_str,
-        "summary": {
-            "customers_collected_count": len(by_cust),
-            "cashed_out_count": len(cashed_out),
-            "partially_cashed_out_count": len(partially_cashed_out),
-            "not_cashed_out_count": len(not_cashed_out),
-            "total_collected": float(total_collected_dec),
-            "total_cashed_out_from_collections": float(total_cashed_from_col_dec),
-            "total_pending_cash_out": float(total_pending_dec),
-            "total_all_cash_outs": float(total_all_co_dec),
-        },
-        "cashed_out": cashed_out,
-        "partially_cashed_out": partially_cashed_out,
-        "not_cashed_out": not_cashed_out,
-        "other_cash_outs": other_cash_outs,
-    }
 
 
 async def _h_get_daily_summary(
@@ -2101,57 +1925,16 @@ async def _h_create_cash_out(db: AsyncSession, ctx: McpExecutionContext, args: C
             if not args.customer or not args.customer.strip():
                 raise BadRequestException("Provide 'customer' when source_type is 'customer_collection'.")
             cust = await resolve_customer(db, args.customer)
+            assert day_start_utc is not None and day_end_utc is not None
 
-            # Inspect existing cash-outs on that date for this customer (via audit log or reason match)
-            day_cos = (
-                await db.execute(
-                    select(CashOut).where(
-                        CashOut.cash_out_date >= day_start_utc,
-                        CashOut.cash_out_date <= day_end_utc,
-                    )
-                )
-            ).scalars().all()
-            day_co_ids = {co.id for co in day_cos}
-            linked_co_ids: Set[str] = set()
-            if day_co_ids:
-                log_rows = (
-                    await db.execute(
-                        select(ActivityLog)
-                        .where(ActivityLog.action == "mcp.create_cash_out")
-                        .order_by(ActivityLog.created_at.desc())
-                        .limit(500)
-                    )
-                ).scalars().all()
-                for row in log_rows:
-                    if not row.payload:
-                        continue
-                    try:
-                        pl = json.loads(row.payload)
-                    except Exception:
-                        continue
-                    if pl.get("cash_out_id") in day_co_ids and pl.get("customer_id") == cust.id:
-                        linked_co_ids.add(pl["cash_out_id"])
-
-            cust_norm = strip_bengali_diacritics_for_fuzzy(cust.name)
-            already_cashed_dec = Decimal("0.00")
-            for existing_co in day_cos:
-                hay = strip_bengali_diacritics_for_fuzzy(f"{existing_co.reason or ''} {existing_co.notes or ''}")
-                if existing_co.id in linked_co_ids or (len(cust_norm) >= 2 and cust_norm in hay):
-                    already_cashed_dec += Decimal(str(existing_co.amount or 0.0))
+            already_cashed_dec, _, remaining_dec = await cash_out_service.inspect_customer_day_cash_outs(
+                db,
+                customer=cust,
+                day_start_utc=day_start_utc,
+                day_end_utc=day_end_utc,
+            )
 
             if args.amount is None:
-                col_sum_raw = (
-                    await db.execute(
-                        select(func.coalesce(func.sum(CustomerCollection.amount), 0.0)).where(
-                            CustomerCollection.customer_id == cust.id,
-                            CustomerCollection.collection_date >= day_start_utc,
-                            CustomerCollection.collection_date <= day_end_utc,
-                        )
-                    )
-                ).scalar() or 0.0
-                remaining_dec = (
-                    Decimal(str(col_sum_raw)) - already_cashed_dec
-                ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 if remaining_dec <= Decimal("0.00"):
                     raise BadRequestException(
                         f"No pending un-cashed-out collection found for '{cust.name}' on {target_date_str}. Provide explicit 'amount' if needed."
@@ -2166,8 +1949,12 @@ async def _h_create_cash_out(db: AsyncSession, ctx: McpExecutionContext, args: C
                     f"cashed out on {target_date_str}."
                 )
 
-            amt_str = format_clean_amount(final_amount)
-            final_reason = (args.reason or "").strip() or f"{cust.name} এর {amt_str} টাকা জমা"
+            final_reason = cash_out_service.format_smart_reason(
+                source_type="customer_collection",
+                customer_name=cust.name,
+                amount=final_amount,
+                custom_reason=args.reason,
+            )
             audit_meta.update({
                 "source_type": "customer_collection",
                 "customer_id": cust.id,
@@ -2178,7 +1965,11 @@ async def _h_create_cash_out(db: AsyncSession, ctx: McpExecutionContext, args: C
             if args.amount is None or args.amount <= 0:
                 raise BadRequestException("Positive 'amount' is required when source_type is 'cash_sale'.")
             final_amount = round(float(args.amount), 2)
-            final_reason = (args.reason or "").strip() or "নগদ বিক্রি এর টাকা জমা"
+            final_reason = cash_out_service.format_smart_reason(
+                source_type="cash_sale",
+                amount=final_amount,
+                custom_reason=args.reason,
+            )
             audit_meta["source_type"] = "cash_sale"
 
         else:

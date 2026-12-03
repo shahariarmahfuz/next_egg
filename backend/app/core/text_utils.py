@@ -36,3 +36,11 @@ def strip_bengali_diacritics_for_fuzzy(value: Optional[str]) -> str:
     text = normalize_bengali_digits(text)
     text = text.replace("\u0981", "")
     return " ".join(text.lower().split()).strip()
+
+
+def format_clean_amount(value: float) -> str:
+    """Format currency amounts cleanly without '.00' when whole (e.g. 5000 vs 5000.50)."""
+    rounded = round(float(value), 2)
+    if abs(rounded - int(round(rounded))) < 1e-6:
+        return str(int(round(rounded)))
+    return f"{rounded:.2f}"

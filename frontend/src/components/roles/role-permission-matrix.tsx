@@ -159,6 +159,7 @@ const OWNER_ONLY_PERMISSION_CODES = new Set([
   "customer.ledger.summary.view",
   "mcp_key.manage",
   "product.stock.direct_adjust",
+  "cash_out.smart",
 ]);
 
 export function RolePermissionMatrix({ role, allPermissions, onSaved, onDeleteRole }: RolePermissionMatrixProps) {

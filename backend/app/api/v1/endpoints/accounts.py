@@ -3,15 +3,24 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.datetime_utils import resolve_calendar_date_bounds
 from app.dependencies.auth import get_current_user
 from app.dependencies.db import get_db
 from app.dependencies.permissions import RequirePermission
 from app.models.user import User
 from app.schemas.cash_book import CashBookSummary
-from app.schemas.cash_out import CashOutCreate, CashOutResponse, CashOutUpdate
+from app.schemas.cash_out import (
+    CashOutCreate,
+    CashOutResponse,
+    CashOutUpdate,
+    SmartCashOutBatchRequest,
+    SmartCashOutBatchResponse,
+    SmartCashOutStatusResponse,
+)
 from app.schemas.common import PaginatedResponse, ResponseModel
 from app.services.cash_book_service import cash_book_service
 from app.services.cash_out_service import cash_out_service
+from app.services.setting_service import setting_service
 
 router = APIRouter(prefix="/accounts", tags=["Accounts"])
 
@@ -109,6 +118,66 @@ async def list_cash_outs(
             size=size,
             pages=pages,
         ),
+    )
+
+
+@router.get(
+    "/cash-out/smart-status",
+    response_model=ResponseModel[SmartCashOutStatusResponse],
+    dependencies=[Depends(RequirePermission("cash_out.smart"))],
+)
+async def get_smart_cash_out_status(
+    date: Optional[str] = Query(None, description="Business date (YYYY-MM-DD; defaults to today)"),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return daily collections vs cash-outs status and cash-sale summary for Smart Cash Out."""
+    settings = await setting_service.get_business_settings(db)
+    target_date_str, day_start_utc, day_end_utc, _ = resolve_calendar_date_bounds(settings.timezone, date)
+    result = await cash_out_service.get_smart_cash_out_status(
+        db,
+        target_date_str=target_date_str,
+        day_start_utc=day_start_utc,
+        day_end_utc=day_end_utc,
+    )
+    return ResponseModel[SmartCashOutStatusResponse](
+        success=True,
+        message="Smart cash-out status retrieved successfully.",
+        data=SmartCashOutStatusResponse(**result),
+    )
+
+
+@router.post(
+    "/cash-out/smart",
+    response_model=ResponseModel[SmartCashOutBatchResponse],
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(RequirePermission("cash_out.smart"))],
+)
+async def create_smart_cash_out(
+    payload: SmartCashOutBatchRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create one or more Smart Cash Out vouchers in one transaction with auto-reason & audit linking."""
+    settings = await setting_service.get_business_settings(db)
+    target_date_str, day_start_utc, day_end_utc, default_dt = resolve_calendar_date_bounds(
+        settings.timezone, payload.date
+    )
+    co_dt = payload.cash_out_date or default_dt
+    result = await cash_out_service.create_smart_cash_outs_batch(
+        db,
+        user_id=current_user.id,
+        target_date_str=target_date_str,
+        co_dt=co_dt,
+        day_start_utc=day_start_utc,
+        day_end_utc=day_end_utc,
+        reason_style=payload.reason_style,
+        items=[item.model_dump() for item in payload.items],
+    )
+    return ResponseModel[SmartCashOutBatchResponse](
+        success=True,
+        message=f"Recorded {result['created_count']} smart cash-out voucher(s).",
+        data=SmartCashOutBatchResponse(**result),
     )
 
 

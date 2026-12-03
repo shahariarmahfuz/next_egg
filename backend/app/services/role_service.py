@@ -13,6 +13,7 @@ OWNER_ONLY_PERMISSION_CODES = {
     "customer.ledger.summary.view",
     "mcp_key.manage",
     "product.stock.direct_adjust",
+    "cash_out.smart",
 }
 
 

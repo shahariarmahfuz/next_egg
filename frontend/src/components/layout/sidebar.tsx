@@ -476,6 +476,7 @@ export function SidebarContent({
     "accounts.cash_book.view",
     "cash_out.view",
     "accounts.cash_out.view",
+    "cash_out.smart",
     "reports.view",
     "cash_out_report.view",
   ]);
@@ -1223,7 +1224,7 @@ export function SidebarContent({
                 onNavigate={onNavigate}
               />
             )}
-            {hasPermission(["accounts.cash_out.view", "accounts.cash_book.view", "reports.view"]) && (
+            {hasPermission(["accounts.cash_out.view", "accounts.cash_book.view", "cash_out.smart", "reports.view"]) && (
               <SubNavItem
                 href="/cash/cash-out"
                 icon={ArrowUpRight}

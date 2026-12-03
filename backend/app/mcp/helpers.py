@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.datetime_utils import get_business_tz, normalize_date_range
 from app.core.text_utils import (
+    format_clean_amount,
     normalize_bengali_digits,
     normalize_bengali_text,
     strip_bengali_diacritics_for_fuzzy,
@@ -16,14 +17,6 @@ from app.services.setting_service import setting_service
 
 _TODAY_TOKENS = {"today", "আজ", "আজকে", "আজকের", "aj", "ajke"}
 _YESTERDAY_TOKENS = {"yesterday", "গতকাল", "গতকালকে", "গতকালকের", "কাল", "gotokal"}
-
-
-def format_clean_amount(value: float) -> str:
-    """Format currency amounts cleanly without '.00' when whole (e.g. 5000 vs 5000.50)."""
-    rounded = round(float(value), 2)
-    if abs(rounded - int(round(rounded))) < 1e-6:
-        return str(int(round(rounded)))
-    return f"{rounded:.2f}"
 
 
 def parse_flexible_date(

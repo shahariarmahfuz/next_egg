@@ -66,6 +66,9 @@ import {
   ProductReturnReportSummaryData,
   ProductReturnUpdatePayload,
   ProductUpdatePayload,
+  SmartCashOutBatchInput,
+  SmartCashOutBatchResponseData,
+  SmartCashOutStatusData,
   PurchaseCreatePayload,
   PurchaseItem as PurchaseModelItem,
   PurchaseReportSummaryData,
@@ -967,6 +970,12 @@ export const accountsService = {
   deleteCashOut: async (id: string) => {
     return http.delete<{ id: string }>(`/accounts/cash-out/${id}`);
   },
+  getSmartCashOutStatus: async (params?: { date?: string }) => {
+    return http.get<SmartCashOutStatusData>("/accounts/cash-out/smart-status", params);
+  },
+  createSmartCashOut: async (payload: SmartCashOutBatchInput) => {
+    return http.post<SmartCashOutBatchResponseData>("/accounts/cash-out/smart", payload);
+  },
 };
 
 export const cashOutService = {
@@ -975,6 +984,8 @@ export const cashOutService = {
   getCashOut: accountsService.getCashOut,
   updateCashOut: accountsService.updateCashOut,
   deleteCashOut: accountsService.deleteCashOut,
+  getSmartCashOutStatus: accountsService.getSmartCashOutStatus,
+  createSmartCashOut: accountsService.createSmartCashOut,
 };
 
 export const settingsService = {

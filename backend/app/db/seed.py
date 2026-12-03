@@ -59,6 +59,7 @@ DEFAULT_PERMISSIONS = [
     {"code": "cash_out.view", "name": "View Cash Out", "module": "cash_out", "description": "View non-expense cash out records and manage list"},
     {"code": "cash_out.edit", "name": "Edit Cash Out", "module": "cash_out", "description": "Modify non-expense cash out records"},
     {"code": "cash_out.delete", "name": "Delete Cash Out", "module": "cash_out", "description": "Delete non-expense cash out records"},
+    {"code": "cash_out.smart", "name": "Smart Cash Out", "module": "cash_out", "description": "Use Smart Cash Out checklist, 1-click auto-reason handover, and batch cash-out entries"},
 
     # Sales module
     {"code": "sales.view", "name": "View Sales", "module": "sales", "description": "View sales transactions and records"},
@@ -283,6 +284,7 @@ async def seed_initial_data(db: AsyncSession) -> None:
         "customer.ledger.summary.view",
         "mcp_key.manage",
         "product.stock.direct_adjust",
+        "cash_out.smart",
         "farm.delete",
         "farm.production.delete",
         "farm.delivery.delete",
