@@ -15,6 +15,7 @@ import { Label } from "@/components/ui/label";
 import { useDebounce } from "@/hooks/use-debounce";
 import { formatCurrency, formatDate } from "@/utils/formatters";
 import { getTodayDateStr } from "@/utils/business-date";
+import { SaleReturnViewModal } from "@/components/sale-returns/sale-return-view-modal";
 
 export default function SaleReturnsReportPage() {
   const today = getTodayDateStr();
@@ -38,21 +39,53 @@ export default function SaleReturnsReportPage() {
       }),
   });
 
+  const { data: reportSummaryData, isLoading: isSummaryLoading } = useQuery({
+    queryKey: ["sale-returns-report-summary", debouncedSearch, startDate, endDate],
+    queryFn: () =>
+      saleReturnService.getSaleReturnReports({
+        search: debouncedSearch || undefined,
+        start_date: startDate || undefined,
+        end_date: endDate || undefined,
+      }),
+  });
+
   const returns: SaleReturnItem[] = returnsData?.data?.items || [];
   const totalPages = returnsData?.data?.pages || 1;
   const pageSize = 15;
-  const aggregate = returnsData?.data?.aggregate || { total_amount: 0, refunded_amount: 0 };
+  const totalReturnedAmount = reportSummaryData?.data?.total_returned_amount ?? 0;
+  const totalRefundAmount = reportSummaryData?.data?.total_refund_amount ?? 0;
+  const totalReturnsCount = reportSummaryData?.data?.total_returns_count ?? 0;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
         <PageHeader title="Sale Returns Report" description="Comprehensive report of all sale returns." />
-        <div className="flex items-center space-x-3 bg-card p-2 rounded-lg border shadow-sm">
-          <div className="flex items-center space-x-2">
-            <Label htmlFor="start_date" className="text-xs">From</Label>
+        <div className="flex flex-wrap items-center gap-3 bg-card p-2 rounded-lg border shadow-sm w-full md:w-auto">
+          <div className="flex items-center space-x-2 flex-1 md:flex-none">
+            <Label htmlFor="start_date" className="text-xs whitespace-nowrap">From</Label>
+            <Input
+              id="start_date"
+              type="date"
+              value={startDate}
+              onChange={(e) => {
+                setStartDate(e.target.value);
+                setPage(1);
+              }}
+              className="h-8 text-xs w-full md:w-36"
+            />
           </div>
-          <div className="flex items-center space-x-2">
-            <Label htmlFor="end_date" className="text-xs">To</Label>
+          <div className="flex items-center space-x-2 flex-1 md:flex-none">
+            <Label htmlFor="end_date" className="text-xs whitespace-nowrap">To</Label>
+            <Input
+              id="end_date"
+              type="date"
+              value={endDate}
+              onChange={(e) => {
+                setEndDate(e.target.value);
+                setPage(1);
+              }}
+              className="h-8 text-xs w-full md:w-36"
+            />
           </div>
         </div>
       </div>
@@ -61,11 +94,31 @@ export default function SaleReturnsReportPage() {
         <Card className="glass-card border-amber-500/30 bg-amber-500/5">
           <CardContent className="p-4">
             <div className="text-xs font-semibold text-amber-600 uppercase tracking-wider mb-1">Total Return Amount</div>
+            {isSummaryLoading ? (
+              <Skeleton className="h-8 w-32 mt-1" />
+            ) : (
+              <div className="text-2xl font-bold text-foreground">
+                {formatCurrency(totalReturnedAmount)}
+              </div>
+            )}
+            <div className="text-xs text-muted-foreground mt-1">
+              {totalReturnsCount} {totalReturnsCount === 1 ? "return" : "returns"} in selected range
+            </div>
           </CardContent>
         </Card>
         <Card className="glass-card border-emerald-500/30 bg-emerald-500/5">
           <CardContent className="p-4">
             <div className="text-xs font-semibold text-emerald-600 uppercase tracking-wider mb-1">Total Refunded</div>
+            {isSummaryLoading ? (
+              <Skeleton className="h-8 w-32 mt-1" />
+            ) : (
+              <div className="text-2xl font-bold text-foreground">
+                {formatCurrency(totalRefundAmount)}
+              </div>
+            )}
+            <div className="text-xs text-muted-foreground mt-1">
+              Net credit adjusted: {formatCurrency(Math.max(0, totalReturnedAmount - totalRefundAmount))}
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -84,6 +137,21 @@ export default function SaleReturnsReportPage() {
               className="pl-9 bg-background w-full"
             />
           </div>
+          {(startDate || endDate || search) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-xs"
+              onClick={() => {
+                setStartDate("");
+                setEndDate("");
+                setSearch("");
+                setPage(1);
+              }}
+            >
+              Show All
+            </Button>
+          )}
         </div>
 
         <div className="overflow-x-auto">
@@ -125,9 +193,24 @@ export default function SaleReturnsReportPage() {
                     <tr key={ret.id} className="hover:bg-accent/40 transition-colors h-10">
                       <td className="px-3 py-2 align-middle text-center font-medium text-muted-foreground whitespace-nowrap">{serialNumber}</td>
                       <td className="px-3 py-2 align-middle font-medium text-primary whitespace-nowrap">{ret.return_no}</td>
+                      <td className="px-3 py-2 align-middle text-muted-foreground whitespace-nowrap">{formatDate(ret.return_date)}</td>
                       <td className="px-3 py-2 align-middle font-medium text-foreground whitespace-nowrap max-w-[200px] truncate" title={ret.customer?.name || "Walk-in Cash Customer"}>{ret.customer?.name || "Walk-in Cash Customer"}</td>
+                      <td className="px-3 py-2 align-middle font-semibold text-foreground whitespace-nowrap">{formatCurrency(ret.grand_total)}</td>
+                      <td className="px-3 py-2 align-middle whitespace-nowrap">
+                        <Badge variant={ret.refund_amount > 0 ? "secondary" : "outline"} className="font-medium">
+                          {formatCurrency(ret.refund_amount)}
+                        </Badge>
+                      </td>
                       <td className="px-3 py-2 align-middle text-right whitespace-nowrap">
-                        -
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-8 w-8"
+                          onClick={() => setViewingReturn(ret)}
+                          title="View Details"
+                        >
+                          <Eye className="h-4 w-4" />
+                        </Button>
                       </td>
                     </tr>
                   );
@@ -148,6 +231,11 @@ export default function SaleReturnsReportPage() {
         )}
       </Card>
 
+      <SaleReturnViewModal
+        saleReturn={viewingReturn}
+        isOpen={!!viewingReturn}
+        onClose={() => setViewingReturn(null)}
+      />
     </div>
   );
 }
