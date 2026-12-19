@@ -1,10 +1,12 @@
 "use client";
 
-import { X, Printer, Calendar, User, Phone, ShoppingCart, FileText, RotateCcw } from "lucide-react";
+import { useState } from "react";
+import { X, RotateCcw, User, Calendar, ShoppingCart, FileText, Printer, Loader2 } from "lucide-react";
+import { SaleReturnItem } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { SaleReturnItem } from "@/types";
-import { formatCurrency, formatDateTime, printSaleReturnVoucher } from "./sale-return-export-utils";
+import { formatCurrency, formatDate, formatNumber } from "@/utils/formatters";
+import { printSaleReturnVoucher } from "./sale-return-export-utils";
 
 interface SaleReturnViewModalProps {
   saleReturn: SaleReturnItem | null;
@@ -13,123 +15,229 @@ interface SaleReturnViewModalProps {
 }
 
 export function SaleReturnViewModal({ saleReturn, isOpen, onClose }: SaleReturnViewModalProps) {
+  const [isPrinting, setIsPrinting] = useState(false);
+
   if (!isOpen || !saleReturn) return null;
 
-  const netCredit = Math.max(0, saleReturn.grand_total - saleReturn.refund_amount);
+  const grandTotal = Number(saleReturn.grand_total || 0);
+  const refundAmount = Number(saleReturn.refund_amount || 0);
+  const netCredit = Math.max(0, grandTotal - refundAmount);
+
+  const isFullyRefunded = grandTotal > 0 && refundAmount >= grandTotal;
+  const isPartialRefund = refundAmount > 0 && refundAmount < grandTotal;
+  const noteText = saleReturn.notes || saleReturn.note || saleReturn.reason;
+
+  const handlePrint = async () => {
+    try {
+      setIsPrinting(true);
+      await printSaleReturnVoucher(saleReturn);
+    } catch (err) {
+      console.error("Failed to print sale return voucher:", err);
+    } finally {
+      setIsPrinting(false);
+    }
+  };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="fixed inset-0 bg-background/80 backdrop-blur-sm animate-in fade-in-0" onClick={onClose} />
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4">
+      {/* Backdrop */}
+      <div
+        className="fixed inset-0 bg-background/80 backdrop-blur-sm animate-in fade-in-0"
+        onClick={onClose}
+      />
 
-      <div className="relative w-full max-w-2xl bg-card border rounded-2xl p-6 shadow-2xl z-50 animate-in zoom-in-95 duration-200 space-y-6 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between pb-4 border-b">
-          <div>
-            <div className="flex items-center gap-2">
-              <Badge variant="outline" className="text-xs bg-amber-500/10 text-amber-500 border-amber-500/30">
-                {saleReturn.return_no}
-              </Badge>
-              <Badge variant="secondary" className="text-[10px]">
-                Invoice: {saleReturn.sale?.invoice_no || "N/A"}
-              </Badge>
+      {/* Modal Dialog (Receipt Look matching SaleViewModal) */}
+      <div className="relative w-full max-w-lg bg-card border rounded-2xl shadow-2xl z-50 animate-in zoom-in-95 duration-200 flex flex-col max-h-[92vh] overflow-hidden">
+        {/* 1. Fixed Header */}
+        <div className="flex items-center justify-between p-4 sm:p-5 border-b shrink-0 bg-card">
+          <div className="flex items-center space-x-3 min-w-0 flex-1">
+            <div className="h-10 w-10 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 flex items-center justify-center shrink-0">
+              <RotateCcw className="h-5 w-5" />
             </div>
-            <h2 className="text-lg font-bold text-foreground mt-1">Sale Return Voucher Details</h2>
-            <span className="text-xs text-muted-foreground ">
-              Recorded on {formatDateTime(saleReturn.return_date)}
-            </span>
+            <div className="min-w-0 flex-1 space-y-1">
+              <h2 className="text-base sm:text-lg font-bold text-foreground leading-tight">
+                Sale Return Details
+              </h2>
+              <div className="flex items-center gap-2 text-xs text-muted-foreground flex-wrap">
+                <span className="font-mono bg-muted/80 border px-2 py-0.5 rounded text-[11px] font-medium text-foreground">
+                  #{saleReturn.return_no}
+                </span>
+              </div>
+            </div>
           </div>
-
-          <Button variant="ghost" size="icon" onClick={onClose}>
-            <X className="h-4 w-4" />
-          </Button>
+          <div className="flex items-center gap-2 shrink-0 ml-2">
+            {isFullyRefunded ? (
+              <Badge className="bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 text-[11px] font-semibold py-0.5 px-2.5">
+                Refunded
+              </Badge>
+            ) : isPartialRefund ? (
+              <Badge className="bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30 text-[11px] font-semibold py-0.5 px-2.5">
+                Partial Refund
+              </Badge>
+            ) : (
+              <Badge className="bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/30 text-[11px] font-semibold py-0.5 px-2.5">
+                Credit Adjusted
+              </Badge>
+            )}
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={onClose}
+              className="h-8 w-8 sm:h-9 sm:w-9 rounded-full"
+              aria-label="Close"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
         </div>
 
-        <div className="space-y-4 py-2">
-          {/* Customer & Invoice Banner */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <div className="p-3 rounded-xl bg-accent/40 border space-y-1">
-              <span className="text-muted-foreground flex items-center gap-1 font-semibold">
-                <User className="h-3.5 w-3.5 text-primary" /> Customer Account
-              </span>
-              <span className="font-bold text-foreground block">{saleReturn.customer?.name || "N/A"}</span>
+        {/* Scrollable Content Area */}
+        <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
+          {/* 2. Combined 2-Column Info Box */}
+          <div className="bg-muted/40 dark:bg-muted/20 border rounded-xl p-3 sm:p-3.5 space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-0.5 min-w-0 pr-2 border-r border-border/60">
+                <span className="text-muted-foreground flex items-center gap-1 text-[11px] font-medium">
+                  <User className="h-3 w-3 text-primary shrink-0" /> Customer
+                </span>
+                <div className="font-semibold text-foreground truncate text-xs sm:text-sm" title={saleReturn.customer?.name || "Walk-in Cash Customer"}>
+                  {saleReturn.customer?.name || "Walk-in Cash Customer"}
+                </div>
+                {saleReturn.customer?.phone && (
+                  <div className="text-[10px] text-muted-foreground truncate">
+                    {saleReturn.customer.phone}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-0.5 min-w-0 pl-1">
+                <span className="text-muted-foreground flex items-center gap-1 text-[11px] font-medium">
+                  <Calendar className="h-3 w-3 text-primary shrink-0" /> Return Date
+                </span>
+                <div className="font-semibold text-foreground text-xs sm:text-sm">
+                  {formatDate(saleReturn.return_date)}
+                </div>
+              </div>
             </div>
 
-            <div className="p-3 rounded-xl bg-accent/40 border space-y-1">
-              <span className="text-muted-foreground flex items-center gap-1 font-semibold">
-                <ShoppingCart className="h-3.5 w-3.5 text-primary" /> Original Sale Invoice
+            <div className="pt-2.5 border-t border-border/60 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <ShoppingCart className="h-3.5 w-3.5 text-primary shrink-0" />
+                <span className="text-muted-foreground text-[11px] shrink-0">Original Invoice:</span>
+                <span className="font-mono font-semibold text-primary text-xs truncate">
+                  {saleReturn.sale?.invoice_no ? `#${saleReturn.sale.invoice_no}` : "N/A"}
+                </span>
+              </div>
+              <div className="text-[11px] text-muted-foreground truncate shrink-0 max-w-[45%]">
+                By: <span className="font-medium text-foreground">{saleReturn.user?.full_name || saleReturn.user?.username || "System"}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* 3. Compact Returned Items List (no horizontal overflow on mobile) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-semibold text-muted-foreground uppercase tracking-wider text-[11px]">
+                Returned Items ({saleReturn.items?.length || 0})
               </span>
-              <span className="font-bold text-primary block">{saleReturn.sale?.invoice_no || "N/A"}</span>
-              <span className="text-[10px] text-muted-foreground">
-                Collector: {saleReturn.user?.full_name || saleReturn.user?.username || "System User"}
+            </div>
+
+            <div className="border rounded-xl divide-y divide-dashed divide-border/80 bg-card max-h-[230px] sm:max-h-[260px] overflow-y-auto">
+              {!saleReturn.items || saleReturn.items.length === 0 ? (
+                <div className="p-4 text-center text-xs text-muted-foreground">
+                  No items recorded in this return voucher.
+                </div>
+              ) : (
+                saleReturn.items.map((item) => (
+                  <div
+                    key={item.id}
+                    className="p-3 flex items-center justify-between gap-3 hover:bg-muted/20 transition-colors"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="font-semibold text-foreground text-xs sm:text-sm leading-snug break-words">
+                        {item.product?.name || "Product"}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        <span className="font-medium text-foreground/85">
+                          {formatNumber(item.quantity)} {item.product?.unit || "pcs"} × {formatCurrency(item.unit_price)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <div className="text-sm sm:text-base font-bold text-foreground">
+                        {formatCurrency(item.total_price)}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* 4. Financial Summary */}
+          <div className="p-3.5 sm:p-4 rounded-xl bg-muted/25 border space-y-2.5 text-xs">
+            <div className="flex justify-between items-center text-xs sm:text-sm font-semibold text-foreground">
+              <span>Total Return Value:</span>
+              <span className="text-sm sm:text-base font-bold">{formatCurrency(grandTotal)}</span>
+            </div>
+
+            <div className="flex justify-between items-center text-xs text-muted-foreground">
+              <span>Cash Refund Paid:</span>
+              <span className="font-medium text-foreground">{formatCurrency(refundAmount)}</span>
+            </div>
+
+            {/* Highlighted Net Credit Adjusted Box */}
+            <div className="p-2.5 rounded-lg border flex justify-between items-center gap-2 text-xs sm:text-sm font-bold bg-emerald-500/10 dark:bg-emerald-950/40 border-emerald-500/30 text-emerald-700 dark:text-emerald-400">
+              <span>Net Credit Adjusted:</span>
+              <span className="text-sm sm:text-base shrink-0">
+                {formatCurrency(netCredit)}
               </span>
             </div>
           </div>
 
-          {/* Returned Items Table */}
-          <div className="border rounded-xl overflow-hidden">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead>
-                <tr className="border-b bg-muted/40 font-semibold text-muted-foreground uppercase text-[10px]">
-                  <th className="p-3">Returned Product</th>
-                  <th className="p-3 text-center">Quantity Returned</th>
-                  <th className="p-3 text-right">Unit Price</th>
-                  <th className="p-3 text-right">Total Price</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y">
-                {saleReturn.items.map((item) => (
-                  <tr key={item.id} className="hover:bg-accent/40 transition-colors">
-                    <td className="p-3">
-                      <div className="font-bold text-foreground">{item.product?.name || "Product"}</div>
-                      <div className="text-[10px] text-muted-foreground ">{item.product?.product_code}</div>
-                    </td>
-                    <td className="p-3 text-center font-bold text-amber-500">
-                      {item.quantity} {item.product?.unit || "pcs"}
-                    </td>
-                    <td className="p-3 text-right ">{formatCurrency(item.unit_price)}</td>
-                    <td className="p-3 text-right font-bold">{formatCurrency(item.total_price)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Financial Summary */}
-          <div className="p-4 rounded-xl border bg-amber-500/10 border-amber-500/30 space-y-2">
-            <div className="flex justify-between items-center text-xs">
-              <span className="text-muted-foreground font-medium">Total Goods Returned Value:</span>
-              <span className="font-bold text-foreground text-sm">{formatCurrency(saleReturn.grand_total)}</span>
-            </div>
-            <div className="flex justify-between items-center text-xs">
-              <span className="text-muted-foreground font-medium">Cash Refund Paid to Customer:</span>
-              <span className="font-bold text-amber-600 text-sm">{formatCurrency(saleReturn.refund_amount)}</span>
-            </div>
-            <div className="flex justify-between items-center text-sm font-bold border-t pt-2 border-amber-500/30">
-              <span className="text-emerald-600">Net Credit Adjusted Against Customer Due:</span>
-              <span className="text-emerald-500 text-base">{formatCurrency(netCredit)}</span>
-            </div>
-          </div>
-
-          {/* Reason / Notes */}
-          {Boolean(saleReturn.notes || (saleReturn as any).note || saleReturn.reason) && (
-            <div className="p-3.5 rounded-xl bg-muted/30 border border-border/60 text-xs space-y-1.5">
-              <span className="font-semibold text-foreground flex items-center gap-1.5">
-                <FileText className="h-3.5 w-3.5 text-primary" /> Return Reason & Notes
+          {/* Optional Reason / Notes */}
+          {Boolean(noteText) && (
+            <div className="p-3 rounded-xl bg-muted/20 border text-xs space-y-1">
+              <span className="font-semibold text-foreground flex items-center gap-1.5 text-[11px]">
+                <FileText className="h-3 w-3 text-primary shrink-0" /> Return Reason & Note
               </span>
-              <p className="text-muted-foreground whitespace-pre-wrap leading-relaxed break-words">
-                {saleReturn.notes || (saleReturn as any).note || saleReturn.reason}
+              <p className="text-muted-foreground whitespace-pre-wrap leading-relaxed break-words text-[11px]">
+                {noteText}
               </p>
             </div>
           )}
         </div>
 
-        <div className="border-t pt-4 flex items-center justify-between">
-          <Button variant="outline" size="sm" onClick={() => printSaleReturnVoucher(saleReturn)}>
-            <Printer className="mr-1.5 h-4 w-4 text-primary" />
-            Print Official Voucher
-          </Button>
-          <Button variant="secondary" size="sm" onClick={onClose}>
-            Close
-          </Button>
+        {/* 5. Fixed Sticky Footer */}
+        <div className="p-3.5 sm:p-4 border-t bg-muted/15 shrink-0 flex items-center justify-between gap-2">
+          <div className="text-[11px] text-muted-foreground truncate">
+            Return Created: {formatDate(saleReturn.created_at)}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handlePrint}
+              disabled={isPrinting}
+              className="gap-1.5 h-8 px-2.5 sm:px-3 text-xs"
+            >
+              {isPrinting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Printer className="h-3.5 w-3.5 text-muted-foreground" />
+              )}
+              <span>Print</span>
+            </Button>
+            <Button
+              variant="default"
+              size="sm"
+              onClick={onClose}
+              className="h-8 px-3 text-xs"
+            >
+              Close
+            </Button>
+          </div>
         </div>
       </div>
     </div>

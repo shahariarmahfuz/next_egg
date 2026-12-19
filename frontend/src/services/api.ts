@@ -552,6 +552,7 @@ export const saleReturnService = {
     search?: string;
     customer_id?: string;
     sale_id?: string;
+    product_id?: string;
     start_date?: string;
     end_date?: string;
     sort_by?: string;
@@ -573,6 +574,7 @@ export const saleReturnService = {
     end_date?: string;
     search?: string;
     customer_id?: string;
+    product_id?: string;
   }) => {
     return http.get<SaleReturnReportSummaryData>("/sale-returns/reports", params);
   },

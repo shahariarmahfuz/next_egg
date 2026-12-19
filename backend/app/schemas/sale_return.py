@@ -155,6 +155,7 @@ class SaleReturnReportSummaryData(BaseModel):
     total_returns_count: int
     total_returned_amount: float
     total_refund_amount: float
+    total_return_units: float = 0.0
     today_amount: float
     yesterday_amount: float
     this_week_amount: float

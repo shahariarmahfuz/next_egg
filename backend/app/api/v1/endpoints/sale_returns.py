@@ -28,6 +28,7 @@ async def list_sale_returns(
     search: Optional[str] = Query(None),
     customer_id: Optional[str] = Query(None),
     sale_id: Optional[str] = Query(None),
+    product_id: Optional[str] = Query(None),
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
     sort_by: Optional[str] = Query("newest"),
@@ -44,6 +45,7 @@ async def list_sale_returns(
         search=search,
         customer_id=customer_id,
         sale_id=sale_id,
+        product_id=product_id,
         start_date=start_date,
         end_date=end_date,
         sort_by=sort_by,
@@ -73,6 +75,7 @@ async def get_sale_return_reports(
     end_date: Optional[datetime] = Query(None),
     search: Optional[str] = Query(None),
     customer_id: Optional[str] = Query(None),
+    product_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(RequirePermission(["reports.view", "sale_return.report"])),
 ):
@@ -84,6 +87,7 @@ async def get_sale_return_reports(
         end_date=end_date,
         search=search,
         customer_id=customer_id,
+        product_id=product_id,
     )
     return ResponseModel[SaleReturnReportSummaryData](
         success=True,

@@ -531,6 +531,7 @@ class SaleReturnService:
         search: Optional[str] = None,
         customer_id: Optional[str] = None,
         sale_id: Optional[str] = None,
+        product_id: Optional[str] = None,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         sort_by: Optional[str] = "newest",
@@ -544,6 +545,7 @@ class SaleReturnService:
             search=search,
             customer_id=customer_id,
             sale_id=sale_id,
+            product_id=product_id,
             start_date=start_date,
             end_date=end_date,
             sort_by=sort_by,
@@ -558,6 +560,7 @@ class SaleReturnService:
         end_date: Optional[datetime] = None,
         search: Optional[str] = None,
         customer_id: Optional[str] = None,
+        product_id: Optional[str] = None,
     ) -> dict:
         if preset_range in ("today", "yesterday", "this_week", "this_month", "this_year"):
             presets = get_preset_date_ranges()
@@ -571,6 +574,7 @@ class SaleReturnService:
             end_date=end_date,
             search=search,
             customer_id=customer_id,
+            product_id=product_id,
         )
 
 

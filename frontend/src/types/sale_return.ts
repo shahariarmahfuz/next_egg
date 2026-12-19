@@ -98,6 +98,7 @@ export interface SaleReturnReportSummaryData {
   total_returns_count: number;
   total_returned_amount: number;
   total_refund_amount: number;
+  total_return_units?: number;
   today_amount: number;
   yesterday_amount: number;
   this_week_amount: number;
