@@ -1,43 +1,7 @@
 import { ProductReturnItem } from "@/types";
+import { formatCurrency, formatDate, formatDateTime } from "@/utils/formatters";
 
-export function formatCurrency(amount: number | undefined | null): string {
-  if (amount === undefined || amount === null) return "$0.00";
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: 2,
-  }).format(amount);
-}
-
-export function formatDate(dateString: string | undefined | null): string {
-  if (!dateString) return "";
-  try {
-    const d = new Date(dateString);
-    return d.toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "short",
-      day: "2-digit",
-    });
-  } catch {
-    return dateString;
-  }
-}
-
-export function formatDateTime(dateString: string | undefined | null): string {
-  if (!dateString) return "";
-  try {
-    const d = new Date(dateString);
-    return d.toLocaleString("en-US", {
-      year: "numeric",
-      month: "short",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return dateString;
-  }
-}
+export { formatCurrency, formatDate, formatDateTime };
 
 export function exportProductReturnsCSV(returns: ProductReturnItem[], filename = "product_returns.csv") {
   if (!returns || returns.length === 0) return;
@@ -109,7 +73,7 @@ export function exportProductReturnsExcel(returns: ProductReturnItem[], filename
     </head>
     <body>
       <h2>Supplier Product Returns Audit Report</h2>
-      <p>Export Date: ${new Date().toLocaleDateString()}</p>
+      <p>Export Date: ${formatDate(new Date())}</p>
       <table>
         <thead>
           <tr>
@@ -120,8 +84,8 @@ export function exportProductReturnsExcel(returns: ProductReturnItem[], filename
             <th>Supplier Name</th>
             <th>Phone</th>
             <th>Returned Items</th>
-            <th>Grand Total ($)</th>
-            <th>Refund Received ($)</th>
+            <th>Grand Total</th>
+            <th>Refund Received</th>
             <th>Reason</th>
             <th>Processed By</th>
           </tr>

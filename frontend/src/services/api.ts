@@ -603,6 +603,7 @@ export const productReturnService = {
     search?: string;
     supplier_id?: string;
     purchase_id?: string;
+    product_id?: string;
     start_date?: string;
     end_date?: string;
     sort_by?: string;
@@ -624,6 +625,7 @@ export const productReturnService = {
     end_date?: string;
     search?: string;
     supplier_id?: string;
+    product_id?: string;
   }) => {
     return http.get<ProductReturnReportSummaryData>("/product-returns/reports", params);
   },
